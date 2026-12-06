@@ -1,0 +1,187 @@
+"""Curses frontend; all editing goes through the editor library."""
+
+import curses
+import os
+import sys
+import termios
+from dataclasses import dataclass
+
+from .document import GRAPHEME, cell_width
+
+SPECIAL = {
+    curses.KEY_LEFT: "<Left>",
+    curses.KEY_RIGHT: "<Right>",
+    curses.KEY_UP: "<Up>",
+    curses.KEY_DOWN: "<Down>",
+    curses.KEY_HOME: "<Home>",
+    curses.KEY_END: "<End>",
+    curses.KEY_BACKSPACE: "<BS>",
+    curses.KEY_DC: "<Del>",
+    curses.KEY_ENTER: "<CR>",
+    "\x1b": "<Esc>",
+    "\x08": "<BS>",
+    "\x7f": "<BS>",
+    "\r": "<CR>",
+    "\n": "<CR>",
+    "\t": "<Tab>",
+    "\x12": "<C-r>",
+    "\x16": "<C-v>",
+    "\x0c": "<C-l>",
+}
+
+
+def key_event(key):
+    return SPECIAL.get(key, key if isinstance(key, str) and key.isprintable() else None)
+
+
+def screen_cells(text, tab_width=8):
+    column = 0
+    for match in GRAPHEME.finditer(text):
+        grapheme = match[0]
+        width = cell_width(grapheme, column, tab_width)
+        if grapheme == "\t":
+            glyph = " " * width
+        elif any(ord(character) < 32 or 127 <= ord(character) < 160 for character in grapheme):
+            glyph = "�"
+        else:
+            glyph = grapheme
+        yield column, width, glyph, match.start()
+        column += width
+
+
+def add(screen, row, column, text, style=0):
+    try:
+        screen.addstr(row, column, text, style)
+    except curses.error:
+        # Curses may signal ERR after successfully filling the lower-right cell.
+        pass
+
+
+def draw_line(screen, row, text, left, width, style=0, *, tab_width=8, spans=(), colors=None,
+              selection=None, block=None, carets=()):
+    right = left + width
+    eol = 0
+    block_left, block_right = block if block is not None else (0, 0)
+    if block_right is None:
+        block_right = float("inf")
+    for column, cells, glyph, offset in screen_cells(text, tab_width):
+        if column >= right:
+            return
+        eol = column + cells
+        caret_style = curses.A_BOLD | curses.A_UNDERLINE if offset in carets else 0
+        if block is not None and text[offset] == "\t":
+            for cell in range(max(column, left), min(eol, right)):
+                attr = curses.A_REVERSE if block_left <= cell < block_right else 0
+                add(screen, row, cell - left, " ", style | attr | caret_style)
+            continue
+        if column >= left and eol <= right:
+            highlight = next((name for start, end, name in spans if start <= offset < end), None)
+            selected = selection is not None and selection[0] <= offset < selection[1]
+            selected = selected or (block is not None and column < block_right and eol > block_left)
+            attr = curses.A_REVERSE if selected else 0
+            add(screen, row, column - left, glyph, style | attr | caret_style | (colors or {}).get(highlight, 0))
+    if selection is not None and selection[0] <= len(text) < selection[1] and left <= eol < right:
+        add(screen, row, eol - left, " ", curses.A_REVERSE)
+    if block is not None and block[1] is not None:
+        start, stop = max(eol, left, block_left), min(right, block_right)
+        if start < stop:
+            add(screen, row, start - left, " " * (stop - start), curses.A_REVERSE)
+    if len(text) in carets and left <= eol < right:
+        add(screen, row, eol - left, " ", curses.A_BOLD | curses.A_UNDERLINE)
+
+
+@dataclass
+class Viewport:
+    top: int = 0
+    left: int = 0
+
+    def follow(self, row, column, height, width):
+        self.top = min(max(self.top, row - height + 1), row)
+        self.left = min(max(self.left, column - width + 1), column)
+
+
+def run(screen, editor):
+    curses.set_escdelay(25)
+    # In cbreak mode the line discipline can consume Ctrl-V as literal-next.
+    terminal = sys.stdin.fileno()
+    settings = termios.tcgetattr(terminal)
+    settings[6][termios.VLNEXT] = bytes([os.fpathconf(terminal, "PC_VDISABLE")])
+    termios.tcsetattr(terminal, termios.TCSANOW, settings)
+    curses.def_prog_mode()
+    screen.keypad(True)
+    screen.timeout(150)
+    colors = {}
+    if curses.has_colors():
+        try:
+            curses.use_default_colors()
+            for index, (style, color) in enumerate({
+                "comment": curses.COLOR_CYAN, "keyword": curses.COLOR_MAGENTA,
+                "string": curses.COLOR_GREEN, "number": curses.COLOR_YELLOW,
+            }.items(), 1):
+                curses.init_pair(index, color, -1)
+                colors[style] = curses.color_pair(index)
+        except curses.error:
+            pass
+    viewport = Viewport()
+    while not editor.closed:
+        editor.poll()
+        height, width = screen.getmaxyx()
+        body = min(500, max(1, height - 2))
+        state = editor.view(viewport.top, body)
+        row, column = state["cursor"]
+        relative_row = row - viewport.top
+        cursor_line = (state["lines"][relative_row] if 0 <= relative_row < len(state["lines"])
+                       else editor.view(row, 1)["lines"][0])
+        tab_width = state["tab_width"]
+        cells = sum(cell_count for _, cell_count, _, _ in screen_cells(cursor_line[:column], tab_width))
+        old_top = viewport.top
+        viewport.follow(row, cells, body, width)
+        if viewport.top != old_top:
+            state = editor.view(viewport.top, body)
+        selection = state.get("selection")
+        carets = {}
+        for caret_row, caret_column in state.get("extra_cursors", []):
+            if (caret_row, caret_column) != (row, column):
+                carets.setdefault(caret_row, set()).add(caret_column)
+        screen.erase()
+        for index in range(body):
+            if index < len(state["lines"]):
+                spans = state["highlights"][index] if state["highlights"] else ()
+                selected = selection["spans"][index] if selection is not None else None
+                blockwise = selection is not None and selection.get("blockwise", False)
+                draw_line(screen, index, state["lines"][index], viewport.left, width,
+                          tab_width=tab_width, spans=spans, colors=colors,
+                          selection=None if blockwise else selected, block=selected if blockwise else None,
+                          carets=carets.get(index + viewport.top, ()))
+            else:
+                add(screen, index, 0, "~", curses.A_DIM)
+        if height > 1:
+            name = state["path"] or "[No Name]"
+            modified = " [+]" if state["dirty"] else ""
+            diagnostics = f"  {state['diagnostics']} diagnostics" if state["diagnostics"] else ""
+            recording = f" recording @{state['recording']}" if state.get("recording") else ""
+            multiple = "  MULTI" if state.get("cursor_count") else ""
+            if multiple and state.get("follow"):
+                multiple += " FOLLOW"
+            mode = state["mode"].replace("-", " ").upper()
+            draw_line(screen, height - 2, f" {mode}{recording}{multiple}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
+                      0, width, curses.A_REVERSE)
+        choices = state["choices"][:max(0, body - 1)]
+        for index, choice in enumerate(choices, 1):
+            draw_line(screen, body - len(choices) + index - 1, f"{index}. {choice}".ljust(width),
+                      0, width, curses.A_REVERSE)
+        draw_line(screen, height - 1, state["prompt"] or state["status"], 0, width)
+        if state["prompt"]:
+            prompt_width = sum(count for _, count, _, _ in screen_cells(state["prompt"]))
+            screen.move(height - 1, min(prompt_width, width - 1))
+        else:
+            screen.move(row - viewport.top, cells - viewport.left)
+        screen.refresh()
+        try:
+            key = key_event(screen.get_wch())
+        except KeyboardInterrupt:
+            key = "<Esc>"
+        except curses.error:
+            continue
+        if key is not None:
+            editor.feed(key)

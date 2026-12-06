@@ -1,0 +1,725 @@
+{
+  "Q places a cursor without moving the primary": {
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "mode": "n",
+    "extra_cursors": [
+      0
+    ],
+    "cursor": 0,
+    "register": "",
+    "follow": false,
+    "register_type": ""
+  },
+  "Q toggles off a cursor": {
+    "mode": "n",
+    "register": "",
+    "extra_cursors": [],
+    "follow": false,
+    "cursor": 0,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register_type": ""
+  },
+  "1Q is idempotent placement": {
+    "cursor": 0,
+    "register": "",
+    "extra_cursors": [
+      0
+    ],
+    "follow": false,
+    "mode": "n",
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register_type": ""
+  },
+  "2Q removes only the cursor under the primary": {
+    "mode": "n",
+    "register": "",
+    "extra_cursors": [
+      0
+    ],
+    "follow": false,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register_type": "",
+    "cursor": 7
+  },
+  "primary motion leaves manually placed cursors fixed": {
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register": "",
+    "mode": "n",
+    "cursor": 14,
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "follow": false,
+    "register_type": ""
+  },
+  "previous marked cursor": {
+    "cursor": 7,
+    "follow": false,
+    "register_type": "",
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "mode": "n",
+    "register": "",
+    "extra_cursors": [
+      0,
+      7
+    ]
+  },
+  "next marked cursor wraps": {
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "mode": "n",
+    "register_type": "",
+    "register": "",
+    "extra_cursors": [
+      0
+    ],
+    "follow": false,
+    "cursor": 0
+  },
+  "counted previous marked cursor": {
+    "cursor": 0,
+    "register": "",
+    "extra_cursors": [
+      0,
+      6
+    ],
+    "follow": false,
+    "register_type": "",
+    "mode": "n",
+    "text": "  abc\nxy\n  long"
+  },
+  "clear then restore marks tracks intervening edits": {
+    "register": "",
+    "extra_cursors": [
+      2,
+      4
+    ],
+    "follow": false,
+    "text": "!\na\nb\nc\nd\ne",
+    "cursor": 6,
+    "mode": "n",
+    "register_type": ""
+  },
+  "clear joins cursor-local deletes in document order": {
+    "extra_cursors": [],
+    "follow": false,
+    "register_type": "V",
+    "text": "ne aa\nwo bb\nhree cc\nfour",
+    "cursor": 12,
+    "mode": "n",
+    "register": "o\nt\nt\n"
+  },
+  "restoring the previous session restores the primary position": {
+    "cursor": 16,
+    "text": "!one aa\n!two bb\n!three cc\nfour",
+    "mode": "n",
+    "register_type": "",
+    "follow": false,
+    "register": "",
+    "extra_cursors": [
+      0,
+      8
+    ]
+  },
+  "relative motion follows only when requested": {
+    "extra_cursors": [
+      7
+    ],
+    "follow": true,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "cursor": 14,
+    "register_type": "",
+    "mode": "n",
+    "register": ""
+  },
+  "Q turns follow mode off": {
+    "register": "",
+    "extra_cursors": [
+      7,
+      14
+    ],
+    "follow": false,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 14
+  },
+  "count switches follow mode on and off": {
+    "register": "",
+    "extra_cursors": [
+      7
+    ],
+    "follow": false,
+    "cursor": 23,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register_type": "",
+    "mode": "n"
+  },
+  "absolute motion does not follow": {
+    "register": "",
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "mode": "n",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "cursor": 23,
+    "follow": true,
+    "register_type": ""
+  },
+  "follow deduplicates merged cursors": {
+    "cursor": 5,
+    "extra_cursors": [
+      5
+    ],
+    "follow": true,
+    "text": "abcdef",
+    "register": "",
+    "mode": "n",
+    "register_type": ""
+  },
+  "follow reaching an unmarked primary removes the duplicate": {
+    "extra_cursors": [],
+    "follow": true,
+    "cursor": 5,
+    "mode": "n",
+    "register_type": "",
+    "text": "abcdef",
+    "register": ""
+  },
+  "visual Q adds a cursor per selected line": {
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "mode": "n",
+    "register": "",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "cursor": 7,
+    "follow": true,
+    "register_type": ""
+  },
+  "visual Q uses the active column": {
+    "extra_cursors": [
+      1,
+      7,
+      10
+    ],
+    "follow": true,
+    "mode": "n",
+    "text": "  abc\nxy\n  long",
+    "register_type": "",
+    "cursor": 10,
+    "register": ""
+  },
+  "blockwise Q places cursors on short lines": {
+    "extra_cursors": [
+      2,
+      7,
+      11
+    ],
+    "follow": true,
+    "text": "  abc\nxy\n  long",
+    "register": "",
+    "mode": "n",
+    "register_type": "",
+    "cursor": 11
+  },
+  "blockwise Q clamps the primary on a short line": {
+    "mode": "n",
+    "text": "  abc\nxy\n  long",
+    "register_type": "",
+    "cursor": 7,
+    "register": "",
+    "extra_cursors": [
+      1,
+      7
+    ],
+    "follow": true
+  },
+  "insert is visible at every caret before leaving Insert mode": {
+    "follow": false,
+    "cursor": 9,
+    "text": "!one aa\n!two bb\nthree cc\nfour",
+    "mode": "i",
+    "register_type": "",
+    "register": "",
+    "extra_cursors": [
+      1,
+      9
+    ]
+  },
+  "marked primary is edited only once": {
+    "mode": "n",
+    "extra_cursors": [
+      0,
+      8
+    ],
+    "follow": false,
+    "cursor": 8,
+    "text": "!one aa\n!two bb\nthree cc\nfour",
+    "register": "",
+    "register_type": ""
+  },
+  "unmarked primary also inserts": {
+    "register": "",
+    "extra_cursors": [
+      0,
+      8
+    ],
+    "follow": false,
+    "cursor": 16,
+    "mode": "n",
+    "text": "!one aa\n!two bb\n!three cc\nfour",
+    "register_type": ""
+  },
+  "visual placement then insert": {
+    "mode": "n",
+    "cursor": 8,
+    "extra_cursors": [
+      0,
+      8
+    ],
+    "follow": true,
+    "text": "!one aa\n!two bb\nthree cc\nfour",
+    "register": "",
+    "register_type": ""
+  },
+  "visual placement insert undoes atomically": {
+    "register": "",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "follow": true,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "cursor": 7,
+    "mode": "n",
+    "register_type": ""
+  },
+  "manual placement insert undoes atomically": {
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "mode": "n",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "follow": false,
+    "register": "",
+    "cursor": 14,
+    "register_type": ""
+  },
+  "redo restores text and positions for the entire insert": {
+    "mode": "n",
+    "cursor": 22,
+    "extra_cursors": [
+      2,
+      12
+    ],
+    "follow": false,
+    "register": "",
+    "text": "XYZone aa\nXYZtwo bb\nXYZthree cc\nfour",
+    "register_type": ""
+  },
+  "undo restores marked positions even after follow motions": {
+    "register": "",
+    "mode": "n",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "follow": true,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "cursor": 14,
+    "register_type": ""
+  },
+  "marks added after an edit survive undo": {
+    "mode": "n",
+    "cursor": 14,
+    "extra_cursors": [
+      0,
+      7,
+      14
+    ],
+    "follow": false,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register": "",
+    "register_type": ""
+  },
+  "insert at first nonblank cascades": {
+    "cursor": 8,
+    "register": "",
+    "extra_cursors": [
+      0,
+      8
+    ],
+    "follow": false,
+    "mode": "n",
+    "text": "!one aa\n!two bb\nthree cc\nfour",
+    "register_type": ""
+  },
+  "append after each character": {
+    "cursor": 17,
+    "register": "",
+    "extra_cursors": [
+      1,
+      9
+    ],
+    "mode": "n",
+    "follow": false,
+    "register_type": "",
+    "text": "o!ne aa\nt!wo bb\nt!hree cc\nfour"
+  },
+  "append at each line end then undo and redo": {
+    "mode": "n",
+    "cursor": 30,
+    "register": "",
+    "extra_cursors": [
+      8,
+      18
+    ],
+    "follow": false,
+    "register_type": "",
+    "text": "one aaxyz\ntwo bbxyz\nthree ccxyz\nfour"
+  },
+  "counted insertion repeats at each cursor": {
+    "mode": "n",
+    "register_type": "",
+    "register": "",
+    "cursor": 25,
+    "extra_cursors": [
+      3,
+      14
+    ],
+    "follow": false,
+    "text": "YZYZone aa\nYZYZtwo bb\nYZYZthree cc"
+  },
+  "newline insertion shifts the following marked positions": {
+    "mode": "n",
+    "register": "",
+    "extra_cursors": [
+      3,
+      14
+    ],
+    "follow": false,
+    "text": "!\nxyone aa\n!\nxytwo bb\n!\nxythree cc\nfour",
+    "register_type": "",
+    "cursor": 25
+  },
+  "backspace deletes at each cursor": {
+    "text": "one aatwo bbthree cc",
+    "register": "",
+    "follow": false,
+    "register_type": "",
+    "cursor": 11,
+    "extra_cursors": [
+      0,
+      5
+    ],
+    "mode": "n"
+  },
+  "insert then backspace restores all text": {
+    "follow": false,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register": "",
+    "register_type": "",
+    "cursor": 14,
+    "mode": "n",
+    "extra_cursors": [
+      0,
+      7
+    ]
+  },
+  "forward delete in Insert mode": {
+    "text": "ne aa\nwo bb\nhree cc",
+    "register": "",
+    "mode": "n",
+    "extra_cursors": [
+      0,
+      6
+    ],
+    "follow": false,
+    "register_type": "",
+    "cursor": 12
+  },
+  "Insert arrow breaks the multicursor undo group": {
+    "text": "!one aa\n!two bb\n!three cc\nfour",
+    "register_type": "",
+    "mode": "n",
+    "register": "",
+    "cursor": 16,
+    "extra_cursors": [
+      0,
+      8
+    ],
+    "follow": false
+  },
+  "undo after an Insert arrow with no preceding edits": {
+    "register": "",
+    "extra_cursors": [
+      1,
+      8
+    ],
+    "follow": false,
+    "mode": "n",
+    "cursor": 7,
+    "text": "one aa\ntwo bb\nthree cc\nfour",
+    "register_type": ""
+  },
+  "normal deletion uses the primary cursor register": {
+    "mode": "n",
+    "text": "lpha aa\neta bb\namma cc\nfour",
+    "register_type": "v",
+    "register": "g",
+    "extra_cursors": [
+      0,
+      8
+    ],
+    "follow": false,
+    "cursor": 15
+  },
+  "normal deletion and redo use one transaction": {
+    "cursor": 12,
+    "mode": "n",
+    "text": "ne aa\nwo bb\nhree cc\nfour",
+    "register": "t",
+    "extra_cursors": [
+      0,
+      6
+    ],
+    "follow": false,
+    "register_type": "v"
+  },
+  "delete word reevaluates the motion at every cursor": {
+    "text": "aa\nbb\ncc\nfour",
+    "mode": "n",
+    "cursor": 6,
+    "register": "three ",
+    "extra_cursors": [
+      0,
+      3
+    ],
+    "follow": false,
+    "register_type": "v"
+  },
+  "change word shares Insert input and undo history": {
+    "mode": "n",
+    "register": "three",
+    "extra_cursors": [
+      2,
+      9
+    ],
+    "follow": false,
+    "text": "NEW aa\nNEW bb\nNEW cc\nfour",
+    "cursor": 16,
+    "register_type": "v"
+  },
+  "linewise deletion removes converged extra cursors": {
+    "cursor": 2,
+    "extra_cursors": [
+      0
+    ],
+    "follow": false,
+    "text": "c\nd",
+    "register": "e\n",
+    "mode": "n",
+    "register_type": "V"
+  },
+  "undo does not resurrect deduplicated cursors": {
+    "text": "a\nb\nc\nd\ne",
+    "register": "e\n",
+    "extra_cursors": [
+      0
+    ],
+    "follow": false,
+    "cursor": 8,
+    "mode": "n",
+    "register_type": "V"
+  },
+  "adjacent marked cursor executes after the unmarked primary": {
+    "text": "cdef",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 0,
+    "register": "a",
+    "extra_cursors": [],
+    "follow": false
+  },
+  "adjacent cursor is merged into a marked primary": {
+    "follow": false,
+    "mode": "n",
+    "text": "abcdef",
+    "cursor": 0,
+    "register_type": "v",
+    "register": "a",
+    "extra_cursors": [
+      0
+    ]
+  },
+  "two edited extras merge after adjacent deletions": {
+    "extra_cursors": [
+      0
+    ],
+    "cursor": 1,
+    "text": "cef",
+    "register": "d",
+    "register_type": "v",
+    "follow": false,
+    "mode": "n"
+  },
+  "multiple positions on a single line insert independently": {
+    "follow": false,
+    "text": "XYaXYbXYcdefgh",
+    "cursor": 7,
+    "register_type": "",
+    "mode": "n",
+    "register": "",
+    "extra_cursors": [
+      1,
+      4
+    ]
+  },
+  "Unicode graphemes keep UTF-8 cursor offsets across redo": {
+    "register": "",
+    "extra_cursors": [
+      0,
+      10
+    ],
+    "mode": "n",
+    "cursor": 20,
+    "text": "✨é🙂\n✨漢字\n✨zero",
+    "follow": false,
+    "register_type": ""
+  },
+  "Unicode deletion removes whole graphemes at all cursors": {
+    "extra_cursors": [
+      0,
+      5
+    ],
+    "follow": false,
+    "text": "🙂\n字\nero",
+    "mode": "n",
+    "register_type": "v",
+    "cursor": 9,
+    "register": "z"
+  },
+  "undo of a Unicode deletion restores all positions": {
+    "cursor": 14,
+    "text": "é🙂\n漢字\nzero",
+    "mode": "n",
+    "register_type": "v",
+    "register": "z",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "follow": false
+  },
+  "search match placement wraps and includes the current match": {
+    "text": "foo x foo xx foo\nfoo",
+    "register": "",
+    "extra_cursors": [
+      0,
+      6,
+      13,
+      17
+    ],
+    "follow": false,
+    "cursor": 6,
+    "mode": "n",
+    "register_type": ""
+  },
+  "word search marks whole-word matches only": {
+    "extra_cursors": [
+      0,
+      16,
+      20
+    ],
+    "follow": false,
+    "cursor": 16,
+    "text": "foo x foobar xx foo\nfoo",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "repeated search placement does not create duplicates": {
+    "extra_cursors": [
+      0,
+      6,
+      13,
+      17
+    ],
+    "cursor": 6,
+    "register_type": "",
+    "mode": "n",
+    "text": "foo x foo xx foo\nfoo",
+    "follow": false,
+    "register": ""
+  },
+  "search match insertion undoes in one step": {
+    "text": "foo x foo xx foo\nfoo",
+    "register": "",
+    "extra_cursors": [
+      0,
+      6,
+      13,
+      17
+    ],
+    "follow": false,
+    "register_type": "",
+    "mode": "n",
+    "cursor": 6
+  },
+  "search match edits affect every marked occurrence": {
+    "mode": "n",
+    "cursor": 5,
+    "register": "f",
+    "extra_cursors": [
+      0,
+      5,
+      11,
+      14
+    ],
+    "follow": false,
+    "text": "oo x oo xx oo\noo",
+    "register_type": "v"
+  },
+  "word search replacement and redo leave partial matches intact": {
+    "register": "foo",
+    "extra_cursors": [
+      0,
+      14,
+      16
+    ],
+    "follow": false,
+    "text": "X x foobar xx X\nX",
+    "cursor": 14,
+    "mode": "n",
+    "register_type": "v"
+  },
+  "character find and repeat follow all cursors": {
+    "text": "abcx abcxd\nabx abxd\nax axd",
+    "register_type": "",
+    "register": "",
+    "extra_cursors": [
+      8,
+      17,
+      24
+    ],
+    "follow": true,
+    "mode": "n",
+    "cursor": 24
+  },
+  "character find evaluates independently in a cascaded delete": {
+    "register": "ax",
+    "extra_cursors": [
+      0,
+      7
+    ],
+    "follow": false,
+    "mode": "n",
+    "cursor": 13,
+    "text": " abcxd\n abxd\n axd",
+    "register_type": "v"
+  }
+}

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "parabola-editor"
+version = "0.1.0"
+description = "A terminal-first editor with Neovim-style editing"
+requires-python = ">=3.12"
+dependencies = [
+    "msgpack>=1.1",
+    "regex>=2025.7.34",
+    "ruff>=0.11",
+    "tree-sitter>=0.25,<0.27",
+    "tree-sitter-json>=0.24",
+    "tree-sitter-markdown>=0.3",
+    "tree-sitter-python>=0.23",
+    "tree-sitter-rust>=0.23",
+    "tree-sitter-toml>=0.7",
+    "tree-sitter-yaml>=0.7",
+    "ty>=0.0.1",
+    "wcwidth>=0.2.13",
+]
+
+[project.scripts]
+parabola = "parabola.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pynvim>=0.6"]
+
+[tool.maturin]
+module-name = "parabola._rope"
+python-source = "src"

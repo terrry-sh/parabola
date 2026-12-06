@@ -1,0 +1,119 @@
+"""Built-in language detection, Tree-sitter queries, and server defaults."""
+
+import sys
+from dataclasses import dataclass
+from importlib import import_module
+from pathlib import Path
+from shutil import which
+
+from tree_sitter import Language, Parser, Query, QueryCursor
+
+
+@dataclass(frozen=True)
+class LanguageDefaults:
+    extensions: tuple[str, ...]
+    tab_width: int
+    comment: str
+    servers: tuple[str, ...]
+    query: str
+
+
+LANGUAGES = {
+    "python": LanguageDefaults(
+        (".py", ".pyi", ".pyw"), 4, "#", ("ty", "ruff"),
+        '(comment) @comment (string) @string [(integer) (float)] @number '
+        '["def" "class" "import" "from" "return" "if" "else" "for" "while" "with"] @keyword',
+    ),
+    "rust": LanguageDefaults(
+        (".rs",), 4, "//", ("rust-analyzer",),
+        '[(line_comment) (block_comment)] @comment [(string_literal) (raw_string_literal)] @string '
+        '[(integer_literal) (float_literal)] @number ["fn" "let" "pub" "struct" "enum" '
+        '"impl" "use" "match" "return"] @keyword',
+    ),
+    "markdown": LanguageDefaults(
+        (".md", ".markdown"), 4, "", ("marksman",),
+        '[(atx_heading) (setext_heading)] @keyword (fenced_code_block) @string',
+    ),
+    "yaml": LanguageDefaults(
+        (".yaml", ".yml"), 2, "#", ("yaml-language-server",),
+        '(comment) @comment [(double_quote_scalar) (single_quote_scalar)] @string '
+        '[(integer_scalar) (float_scalar)] @number (boolean_scalar) @keyword',
+    ),
+    "toml": LanguageDefaults(
+        (".toml",), 2, "#", ("taplo",),
+        '(comment) @comment (string) @string [(integer) (float)] @number (boolean) @keyword',
+    ),
+    "json": LanguageDefaults(
+        (".json",), 2, "", ("vscode-json-language-server",),
+        '(string) @string (number) @number [(true) (false) (null)] @keyword',
+    ),
+}
+
+
+SERVER_COMMANDS = {
+    "ty": ("ty", "server"),
+    "ruff": ("ruff", "server"),
+    "jedi": ("jedi-language-server",),
+    "pylsp": ("pylsp",),
+    "rust-analyzer": ("rust-analyzer",),
+    "marksman": ("marksman", "server"),
+    "yaml-language-server": ("yaml-language-server", "--stdio"),
+    "taplo": ("taplo", "lsp", "stdio"),
+    "vscode-json-language-server": ("vscode-json-language-server", "--stdio"),
+}
+
+
+def detect(path, first_line=""):
+    suffix = Path(path).suffix.lower() if path is not None else ""
+    for name, defaults in LANGUAGES.items():
+        if suffix in defaults.extensions:
+            return name
+    if first_line.startswith("#!") and "python" in first_line:
+        return "python"
+    return None
+
+
+def resolve_server(name, configured):
+    command = configured.get(name, SERVER_COMMANDS.get(name))
+    if command is None:
+        return None
+    bundled = Path(sys.executable).parent / command[0]
+    if name in {"ty", "ruff"} and name not in configured and bundled.is_file():
+        return (str(bundled), *command[1:])
+    executable = which(command[0])
+    return (executable, *command[1:]) if executable else None
+
+
+class Highlighting:
+    def __init__(self, name):
+        grammar = import_module("tree_sitter_" + name)
+        language = Language(grammar.language())
+        self.parser = Parser(language)
+        self.query = Query(language, LANGUAGES[name].query)
+        self.name = name
+        self.revision = None
+        self.spans = {}
+
+    def visible(self, document, top, end):
+        revision = document.change_count
+        if revision != self.revision:
+            self.spans = {}
+            source = document.text.encode()
+            if self.name == "markdown" and not source.endswith(b"\n"):
+                source += b"\n"
+            tree = self.parser.parse(source)
+            cursor = QueryCursor(self.query)
+            for style, nodes in cursor.captures(tree.root_node).items():
+                for node in nodes:
+                    first, last = node.start_point.row, node.end_point.row
+                    for row in range(first, min(last + 1, document.line_count)):
+                        start = node.start_point.column if row == first else 0
+                        stop = node.end_point.column if row == last else len(document.line(row).encode())
+                        if start < stop:
+                            self.spans.setdefault(row, []).append([
+                                document.byte_offset(row, start) - document.line_start(row),
+                                document.byte_offset(row, stop) - document.line_start(row),
+                                style,
+                            ])
+            self.revision = revision
+        return [self.spans.get(row, []) for row in range(top, end)]

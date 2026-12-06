@@ -1,0 +1,52 @@
+# Parabola implementation plan
+
+Parabola starts as a single-process terminal editor for macOS and Linux. Its editing style comes from Neovim, and its document model follows Helix. The [ADRs](adr/) record why those boundaries exist; the [glossary](../GLOSSARY.md) defines the terms used here.
+
+## 1. Prove the editing core
+
+1. Expose Ropey to Python through a small PyO3 binding, packaged with maturin. Start with line and slice reads, range edits, and byte/character/line conversion. Exercise those operations on a large file and on text with tabs, combining characters, wide characters, and CRLF. Keep the Python API if measurements or integration show that more document operations belong in Rust.
+2. Build a Python document and transaction model. Following [Helix's transaction](https://github.com/helix-editor/helix/blob/master/helix-core/src/transaction.rs) and [position](https://github.com/helix-editor/helix/blob/master/helix-core/src/position.rs) conventions, use zero-based Ropey character offsets and half-open edit ranges. Account for graphemes and terminal cell widths separately from storage offsets. Convert positions at integration boundaries: UTF-8 byte columns for Neovim, the negotiated encoding for LSP. The pinned reference determines the visible behavior of supported Vim motions.
+3. Seed language-independent JSON fixtures from [Vimlet's 393-case corpus](https://github.com/codersauce/vimlet/blob/v0.2.1/tests/conformance.json). Select cases within the MVP scope, record expectations using Neovim 0.12.7, and use [upstream functional tests](https://github.com/neovim/neovim/tree/master/test/functional/editor) to find gaps. Record initial text and state, keys, and expected text, mode, and cursor; add register or undo assertions where relevant. Pin the test options and wait for Neovim to finish processing the keys before recording results. Run the checked-in fixtures directly against Parabola; use Neovim over stdio RPC to regenerate or verify expectations.
+4. Evaluate [Vimlet 0.2.1](https://github.com/codersauce/vimlet/tree/v0.2.1) using counts, operator-plus-motion sequences such as `dw` and `cw`, yank and paste, and Insert-mode undo. Adopt it only if it can interpret input while Python owns the document and undo grouping, with a small adapter and no second authoritative buffer. Otherwise implement the same slice in Python and keep the fixtures.
+
+**Engine decision:** Use the Python input engine for the MVP. Vimlet's upstream trace matched 22 of the 25 selected cases against the pinned reference; `gg`, `G`, and Insert-mode redo differed in cursor position. For this slice it is simpler to keep modal dispatch in Python than to adapt Vimlet's host operations and document-version acknowledgments across the Python/Rust boundary.
+
+**Done when:** A headless Python entry point runs representative fixtures through the same input and edit path the TUI will use, and the results support a decision on Vimlet.
+
+## 2. Ship the single-file TUI
+
+| Workflow | MVP scope |
+| --- | --- |
+| Open | Open one UTF-8 file from the command line. |
+| Navigate | Normal mode, counts, basic directional, line and word motions. |
+| Edit | Insert mode and `<Esc>`; `i`, `a`, `o`, `x`; delete, change and yank with common motions; `p`; undo and redo. |
+| Find | `/` to search and `n` to repeat the search. |
+| Finish | `:w` to write and `:q` to quit; protect unsaved edits from accidental quit. |
+
+Keep file conventions close to Helix: detect LF or CRLF for new lines in an existing document, default new documents to LF on the initial platforms, and use Helix's [`insert-final-newline`](https://docs.helix-editor.com/master/editor.html) default on write, configurable through TOML. Check these file behaviors separately from the Neovim editing fixtures.
+
+**Done when:** On macOS and Linux, a user can launch the TUI with a file, move and search, edit and undo, save, and quit. The TUI uses in-process library calls.
+
+**Editing follow-ups:** The core supports characterwise, linewise, and blockwise Visual mode, dot repeat, and recording and playing named-register macros. Blockwise selections use display columns and support rectangular edits, registers, and repeat. Native multicursor supports cursor placement and navigation, relative motion following, simultaneous Insert, delete and change commands, and grouped undo. A [separate pinned Neovim build](adr/0006-pin-a-separate-multicursor-reference.md) verifies multicursor. The terminal and headless view expose selections, extra cursors, and recording state.
+
+## 3. Ship built-in language support
+
+- Bundle syntax grammars and queries, file detection, and editing defaults for Python, Rust, Markdown, YAML, TOML, and JSON. Use [Helix's language definitions](https://github.com/helix-editor/helix/blob/master/languages.toml) as a reference.
+- Surface completion, diagnostics, and navigation where the configured language server supports them. Discover externally installed servers for Rust, Markdown, YAML, TOML, and JSON and report when one is unavailable.
+- Provide ty for Python type checking and code intelligence, and Ruff for lint diagnostics, fixes, and formatting. Ship TOML configuration for using alternative Python servers without enabling competing providers by default.
+
+**Done when:** All six file types highlight after installation. Python gets its default LSP features without a separate server setup, and the other five can use their configured servers without editor plugins.
+
+## 4. Add the headless adapter with the first external client
+
+Use Parabola's own methods and events over MessagePack-RPC on a local Unix-domain socket. Reuse the same editor core and design the wire API against an actual client's input, view, and lifecycle needs.
+
+**Done when:** A separate client can attach to a headless process, send input, display edits, and save through the same editor core the TUI uses.
+
+## Next rounds
+
+| Round | Deliverable | Verification |
+| --- | --- | --- |
+| Editing | Add `f`/`F` and `t`/`T`, repeat them with `;` and `,`, and support `iw`, `aw`, `iW`, and `aW` with operators and characterwise Visual mode. | Compare movement, register contents, change, and undo against pinned Neovim 0.12.7. |
+| Search and multicursor | Search for the word under the cursor with `*`/`#`. Add `zqn` to mark matches from the current search for simultaneous editing. | Use 0.12.7 for word search and the pinned 0.13 build for match placement and grouped undo. |
+| Delivery | Run checks on macOS and Linux and smoke-test the built wheel in a clean Python environment. | Run pytest and lint, build and install the wheel, and check the installed CLI and native extension before pushing. |

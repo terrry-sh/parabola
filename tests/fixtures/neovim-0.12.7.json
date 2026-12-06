@@ -1,0 +1,629 @@
+{
+  "word delete": {
+    "mode": "n",
+    "register": "one ",
+    "register_type": "v",
+    "text": "two three",
+    "cursor": 0
+  },
+  "line delete": {
+    "register_type": "V",
+    "text": "two\nthree",
+    "cursor": 0,
+    "mode": "n",
+    "register": "one\n"
+  },
+  "motion w at 6": {
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 10
+  },
+  "motion b at 10": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 6
+  },
+  "motion e at 6": {
+    "cursor": 8,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "motion gg at 10": {
+    "register_type": "",
+    "cursor": 0,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "register": ""
+  },
+  "motion G at 2": {
+    "mode": "n",
+    "register_type": "",
+    "cursor": 31,
+    "register": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "motion 2w at 2": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 10,
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "motion 2b at 6": {
+    "cursor": 0,
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "operator d$": {
+    "text": "  one (\nthree four\nfive six",
+    "register": "two)",
+    "register_type": "v",
+    "cursor": 6,
+    "mode": "n"
+  },
+  "operator db": {
+    "cursor": 6,
+    "text": "  one two)\nthree four\nfive six",
+    "register": "(",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "operator de": {
+    "cursor": 7,
+    "mode": "n",
+    "register": "two",
+    "register_type": "v",
+    "text": "  one ()\nthree four\nfive six"
+  },
+  "operator 3x": {
+    "mode": "n",
+    "cursor": 7,
+    "register": "two",
+    "register_type": "v",
+    "text": "  one ()\nthree four\nfive six"
+  },
+  "composition yyp 0": {
+    "cursor": 4,
+    "register_type": "V",
+    "text": "abc\nabc\ndef\nghi",
+    "register": "abc\n",
+    "mode": "n"
+  },
+  "composition ddp 0": {
+    "register_type": "V",
+    "mode": "n",
+    "text": "def\nabc",
+    "cursor": 4,
+    "register": "abc\n"
+  },
+  "composition oX<Esc> 0": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 4,
+    "text": "abc\nX\ndef"
+  },
+  "composition dw 0": {
+    "cursor": 0,
+    "text": "\ntwo\nthree",
+    "mode": "n",
+    "register_type": "v",
+    "register": "one"
+  },
+  "composition 2dw 0": {
+    "register_type": "V",
+    "cursor": 0,
+    "text": "three",
+    "mode": "n",
+    "register": "one\ntwo\n"
+  },
+  "one empty line op": {
+    "register": "\n",
+    "register_type": "V",
+    "cursor": 0,
+    "text": "",
+    "mode": "n"
+  },
+  "word change": {
+    "text": "new two three",
+    "cursor": 2,
+    "register_type": "v",
+    "register": "one",
+    "mode": "n"
+  },
+  "motion and operator counts": {
+    "cursor": 0,
+    "text": "five six",
+    "register": "one two three four ",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "active insert mode": {
+    "register_type": "",
+    "text": "abcword",
+    "cursor": 3,
+    "mode": "i",
+    "register": ""
+  },
+  "insert undo": {
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "text": "one two",
+    "mode": "n"
+  },
+  "insert redo": {
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "mode": "n",
+    "text": "abcone two"
+  },
+  "insert escape without edits": {
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "mode": "n",
+    "text": "abc"
+  },
+  "unicode grapheme delete": {
+    "register": "é",
+    "register_type": "v",
+    "text": "界 word",
+    "mode": "n",
+    "cursor": 0
+  },
+  "unicode vertical motion": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "\tx\n123456789",
+    "cursor": 11
+  },
+  "search wraps": {
+    "register": "",
+    "register_type": "",
+    "text": "one two one two one",
+    "cursor": 4,
+    "mode": "n"
+  },
+  "search backward": {
+    "mode": "n",
+    "text": "one two one two",
+    "register": "",
+    "cursor": 8,
+    "register_type": ""
+  },
+  "delete last line": {
+    "register": "  def\n",
+    "register_type": "V",
+    "cursor": 2,
+    "text": "abc",
+    "mode": "n"
+  },
+  "change line and undo": {
+    "cursor": 6,
+    "register_type": "V",
+    "mode": "n",
+    "text": "abc\n  def",
+    "register": "  def\n"
+  },
+  "append before line break": {
+    "mode": "n",
+    "text": "aXbc\ndef",
+    "register_type": "",
+    "register": "",
+    "cursor": 1
+  },
+  "grapheme word end": {
+    "cursor": 6,
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "a é z"
+  },
+  "word end after a combining character": {
+    "mode": "n",
+    "register_type": "",
+    "text": "é z",
+    "cursor": 4,
+    "register": ""
+  },
+  "line end stays at end moving down": {
+    "text": "a\nlong line\nz",
+    "cursor": 10,
+    "mode": "n",
+    "register": "",
+    "register_type": ""
+  },
+  "linewise delete with a vertical motion": {
+    "text": "z",
+    "mode": "n",
+    "cursor": 0,
+    "register": "a\nlong line\n",
+    "register_type": "V"
+  },
+  "counted insert": {
+    "mode": "n",
+    "register_type": "",
+    "register": "",
+    "text": "XXXa",
+    "cursor": 2
+  },
+  "visual change of a wide and combining grapheme": {
+    "register": "界é",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 0,
+    "text": "Xxyz"
+  },
+  "visual change undoes as one edit": {
+    "text": "界éxyz",
+    "register": "界é",
+    "register_type": "v",
+    "cursor": 0,
+    "mode": "n"
+  },
+  "backward visual change joins lines": {
+    "mode": "n",
+    "cursor": 1,
+    "text": "aXdef\nxy",
+    "register": "bc\n  ",
+    "register_type": "v"
+  },
+  "visual linewise change and undo": {
+    "mode": "n",
+    "register": "abcd\n x\n",
+    "register_type": "V",
+    "text": "abcd\n x\n12345",
+    "cursor": 5
+  },
+  "visual linewise change redo restores the last affected row": {
+    "mode": "n",
+    "text": "x\n12345",
+    "register": "abcd\n x\n",
+    "cursor": 2,
+    "register_type": "V"
+  },
+  "visual linewise delete and undo": {
+    "cursor": 0,
+    "text": "abcd\n x\n12345",
+    "register": "abcd\n x\n",
+    "register_type": "V",
+    "mode": "n"
+  },
+  "visual linewise delete redo starts at column zero": {
+    "register_type": "V",
+    "cursor": 0,
+    "text": "12345",
+    "mode": "n",
+    "register": "abcd\n x\n"
+  },
+  "visual dollar yank includes the newline": {
+    "register": "abc\n",
+    "register_type": "v",
+    "cursor": 0,
+    "mode": "n",
+    "text": "abc\nxyz"
+  },
+  "visual line to character toggle": {
+    "mode": "v",
+    "register_type": "",
+    "anchor": 0,
+    "text": "abc\nxyz",
+    "register": "",
+    "cursor": 4
+  },
+  "switching visual modes preserves the end column": {
+    "cursor": 8,
+    "register_type": "",
+    "anchor": 0,
+    "mode": "V",
+    "text": "a\nabcdef",
+    "register": ""
+  },
+  "visual toggle back to normal preserves the preferred column": {
+    "register_type": "",
+    "mode": "n",
+    "text": "a\nabcdef",
+    "cursor": 7,
+    "register": ""
+  },
+  "visual escape clears the virtual end column": {
+    "cursor": 2,
+    "register": "",
+    "register_type": "",
+    "text": "a\nabcdef",
+    "mode": "n"
+  },
+  "visual paste before preserves the source register": {
+    "register_type": "v",
+    "text": "abc abf ghi",
+    "cursor": 5,
+    "mode": "n",
+    "register": "ab"
+  },
+  "visual first nonblank on a whitespace-only line": {
+    "mode": "v",
+    "register": "",
+    "register_type": "",
+    "cursor": 6,
+    "anchor": 0,
+    "text": "abc\n   \nlast"
+  },
+  "visual line paste from an empty register deletes": {
+    "cursor": 0,
+    "register_type": "V",
+    "text": " x\n12345",
+    "mode": "n",
+    "register": "abcd\n"
+  },
+  "dot count replaces the old count and persists": {
+    "cursor": 0,
+    "mode": "n",
+    "register": "567",
+    "register_type": "v",
+    "text": "89xx"
+  },
+  "dot uses the current unnamed register for normal paste": {
+    "text": "aabc ddef ef ghi",
+    "register": "def ",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 9
+  },
+  "dot preserves a visual P source register": {
+    "register": "a",
+    "register_type": "v",
+    "text": "abc afhi",
+    "cursor": 6,
+    "mode": "n"
+  },
+  "dot preserves visual width after clipping at a short line": {
+    "cursor": 3,
+    "register": "1234",
+    "register_type": "v",
+    "text": "ef\n56",
+    "mode": "n"
+  },
+  "dot repeats a visual end of line on a longer line": {
+    "register_type": "v",
+    "text": "xy",
+    "cursor": 0,
+    "mode": "n",
+    "register": "123456\n"
+  },
+  "dot repeats the last insert segment after an arrow": {
+    "register_type": "",
+    "mode": "n",
+    "cursor": 8,
+    "text": "XZYabc\ndZef\nghi",
+    "register": ""
+  },
+  "leaving insert after an arrow keeps the preceding repeat": {
+    "register_type": "",
+    "mode": "n",
+    "text": "XYabc\nXYdef\nghi",
+    "cursor": 7,
+    "register": ""
+  },
+  "dot keeps the change through undo": {
+    "register": "ab",
+    "register_type": "v",
+    "text": "Xc\ndef",
+    "cursor": 0,
+    "mode": "n"
+  },
+  "dot is one undo step": {
+    "cursor": 2,
+    "text": "X two three four",
+    "mode": "n",
+    "register_type": "v",
+    "register": "two"
+  },
+  "dot opens another line with the same text": {
+    "cursor": 6,
+    "text": "abc\nX\nX\ndef",
+    "mode": "n",
+    "register": "",
+    "register_type": ""
+  },
+  "macro replay keeps the innermost register for double at": {
+    "cursor": 2,
+    "text": "bdghijkl",
+    "mode": "n",
+    "register": "f",
+    "register_type": "v"
+  },
+  "counted macro stops before editing when a motion is blocked": {
+    "register": "l",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 5,
+    "text": "acegik"
+  },
+  "macro partial motion continues to its following edit": {
+    "register": "d",
+    "register_type": "v",
+    "mode": "n",
+    "text": "bc\nef\nghi",
+    "cursor": 3
+  },
+  "macro redo restores an edit on its original line": {
+    "mode": "n",
+    "register_type": "v",
+    "text": "bc\ndef\nhi",
+    "register": "g",
+    "cursor": 7
+  },
+  "macro redo tracks the first edit through earlier deletions": {
+    "cursor": 7,
+    "text": "one\nwo\nree",
+    "mode": "n",
+    "register": "t",
+    "register_type": "v"
+  },
+  "block change undoes in one step across rows": {
+    "register": "ab\nde",
+    "register_type": "\u00162",
+    "text": "abc\ndef\nghi",
+    "cursor": 0,
+    "mode": "n"
+  },
+  "block append redo returns to the insertion column": {
+    "cursor": 2,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "abXYc\ndeXYf\nghi"
+  },
+  "block insert still fans out after moving within the inserted text": {
+    "register_type": "",
+    "mode": "n",
+    "text": "QZabc\nQZdef\nghi",
+    "register": "",
+    "cursor": 0
+  },
+  "block insert with a newline only changes the first row": {
+    "register": "",
+    "register_type": "",
+    "text": "aP\nZbcd\nefgh",
+    "mode": "n",
+    "cursor": 3
+  },
+  "block to end of line yanks padding for a row entirely before the block": {
+    "text": "abcdef\nx\n123456",
+    "register": "cdef\n     \n3456",
+    "cursor": 2,
+    "register_type": "\u00164",
+    "mode": "n"
+  },
+  "block put of multiline characterwise text only inserts once": {
+    "cursor": 8,
+    "text": "abc\ndef\nabc\ndi\nl",
+    "register": "gh\njk",
+    "register_type": "\u00162",
+    "mode": "n"
+  },
+  "block replace with enter splits each selected row": {
+    "cursor": 0,
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "a\ncd\ne\ngh"
+  },
+  "counted character find on a digit": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "az3b3cd3e",
+    "cursor": 4
+  },
+  "backward find can be repeated in the opposite direction": {
+    "mode": "n",
+    "cursor": 7,
+    "text": "az3b3cd3e",
+    "register": "",
+    "register_type": ""
+  },
+  "till repeat skips the adjacent match at the existing cursor": {
+    "cursor": 3,
+    "mode": "n",
+    "register_type": "",
+    "text": "az3b3cd3e",
+    "register": ""
+  },
+  "delete through a counted forward find": {
+    "cursor": 0,
+    "mode": "n",
+    "register_type": "v",
+    "text": "cd3e",
+    "register": "az3b3"
+  },
+  "backward find operator excludes its original position": {
+    "text": "az3be",
+    "mode": "n",
+    "register_type": "v",
+    "register": "3cd3",
+    "cursor": 4
+  },
+  "Visual inner word extends by counted objects": {
+    "register": "",
+    "register_type": "",
+    "anchor": 0,
+    "text": "foo  bar  baz\n last  word.",
+    "mode": "v",
+    "cursor": 7
+  },
+  "word change and typed text undo together": {
+    "mode": "n",
+    "text": "alpha beta gamma",
+    "register": "beta",
+    "register_type": "v",
+    "cursor": 6
+  },
+  "delete with a word object undoes to the object start": {
+    "cursor": 6,
+    "text": "alpha beta gamma",
+    "register": "beta",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "dot repeats a word change at the next word": {
+    "text": "X X three",
+    "register": "two",
+    "register_type": "v",
+    "cursor": 2,
+    "mode": "n"
+  },
+  "inner word count treats a blank line as an object": {
+    "cursor": 2,
+    "text": "  bar\nbaz",
+    "mode": "n",
+    "register": "foo\n\n",
+    "register_type": "V"
+  },
+  "around word spans complete lines": {
+    "text": "baz",
+    "cursor": 0,
+    "mode": "n",
+    "register_type": "V",
+    "register": "foo\n\n  bar\n"
+  },
+  "word search starts after the initial word and skips partial matches": {
+    "text": "foo x foobar xxx foo",
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 17
+  },
+  "backward word search wraps rather than matching inside the current word": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "foo x foo xx foo",
+    "cursor": 13
+  },
+  "word search looks ahead when the cursor is on punctuation": {
+    "mode": "n",
+    "cursor": 14,
+    "register_type": "",
+    "register": "",
+    "text": ".. foo foobar foo"
+  },
+  "word search updates the pattern used by n": {
+    "register_type": "",
+    "text": "foo x foo xx foo",
+    "cursor": 13,
+    "mode": "n",
+    "register": ""
+  }
+}

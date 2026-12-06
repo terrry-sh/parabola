@@ -1,0 +1,1547 @@
+"""The editing session shared by the terminal and other clients."""
+
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass, field, replace
+from itertools import groupby
+
+import regex
+
+from .block import Rectangle, cell_bounds, insertion_at, line_width, slice_cells
+from .config import Config
+from .document import GRAPHEME, Document, TrackedPosition, cell_width
+from .input import Command, InputEngine
+from .languages import LANGUAGES, Highlighting, detect
+from .lsp import LanguageServices
+
+KEYWORD = regex.compile(r"\w")
+EMOJI = regex.compile(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]")
+CHANGE_COMMANDS = {
+    "insert", "append", "insert_first", "append_end", "open_above", "open_below",
+    "change", "delete", "delete_char", "put", "put_before", "visual_edit",
+}
+CURSOR_EDITS = {
+    "insert", "append", "insert_first", "append_end", "change", "delete", "delete_char",
+}
+FIND_MOTIONS = {"f", "F", "t", "T", ";", ","}
+RELATIVE_MOTIONS = {"h", "j", "k", "l", "w", "W", "b", "B", "e", "E", "0", "^", "$"} | FIND_MOTIONS
+WORD_OBJECTS = {"iw", "aw", "iW", "aW"}
+MACRO_KEYS = 100_000
+MACRO_DEPTH = 20
+
+
+def word_class(grapheme, big):
+    if grapheme[0].isspace():
+        return "blank"
+    if big:
+        return "word"
+    if EMOJI.match(grapheme):
+        return "emoji"
+    return "word" if KEYWORD.match(grapheme) else "punctuation"
+
+
+def word_runs(line, big):
+    for kind, matches in groupby(GRAPHEME.finditer(line), key=lambda match: word_class(match[0], big)):
+        for index, last in enumerate(matches):
+            if index == 0:
+                first = last
+        yield first.start(), last.end(), last.start(), kind == "blank"
+
+
+@dataclass(frozen=True)
+class Register:
+    text: str | None = None
+    linewise: bool = False
+    block_width: int = 0
+
+    @property
+    def kind(self):
+        if self.text is None:
+            return ""
+        if self.block_width:
+            return f"\x16{self.block_width}"
+        return "V" if self.linewise else "v"
+
+
+@dataclass
+class Caret:
+    position: TrackedPosition
+    register: Register = field(default_factory=Register)
+    column: int | float | None = None
+    insert_start: TrackedPosition | None = None
+    insert_count: int = 1
+
+
+@dataclass(frozen=True)
+class VisualExtent:
+    mode: str
+    rows: int
+    cells: int
+    to_eol: bool
+
+
+@dataclass(frozen=True)
+class BlockInsert:
+    rectangle: Rectangle
+    append: bool
+    keep_cursor: bool
+    cursor: int
+    suffix: int
+
+
+@dataclass
+class ChangeRepeat:
+    command: Command
+    extent: VisualExtent | None = None
+    insert_commands: list[Command] = field(default_factory=list)
+
+
+@dataclass
+class MacroPlayback:
+    keys_left: int = MACRO_KEYS
+    depth: int = 0
+    stopped: bool = False
+
+
+class Editor:
+    def __init__(self, document=None, config=None, *, enable_languages=False):
+        self.document = document if document is not None else Document()
+        self.config = config if config is not None else Config()
+        self.input = InputEngine()
+        self.mode = "normal"
+        self.cursor = 0
+        self.visual_anchor = None
+        self.extra_cursors: list[Caret] = []
+        self.follow_cursors = False
+        self.cursor_insert = False
+        self.previous_cursors: tuple[TrackedPosition, list[Caret]] | None = None
+        self.block_replay = None
+        self.block_insert = None
+        self.register = Register()
+        self.prompt = ""
+        self.prompt_text = ""
+        self.status = ""
+        self.closed = False
+        self.search_pattern = ""
+        self.search_forward = True
+        self.last_find = None
+        self.goal_column = None
+        self.insert_start = 0
+        self.insert_count = 1
+        self.insert_linewise = False
+        self.insert_redo_row = None
+        self.last_change = None
+        self.insert_repeat = None
+        self.macros: dict[str, tuple[str, ...]] = {}
+        self.recording_register = ""
+        self.recorded_keys: list[str] = []
+        self.last_macro = ""
+        self.playback = None
+        self.enable_languages = enable_languages
+        self.language = None
+        self.highlighting = None
+        self.services = None
+        self._setup_language()
+
+    def _setup_language(self):
+        if not self.enable_languages:
+            return
+        self.language = detect(self.document.path, self.document.line(0))
+        self.highlighting = Highlighting(self.language) if self.language else None
+        if self.language and self.document.path is not None:
+            self.services = LanguageServices(self, self.language)
+
+    def open_path(self, path):
+        if self.document.dirty:
+            raise ValueError("Save the current file before opening a definition in another file")
+        document = Document.open(path)
+        self.close()
+        for caret in self.extra_cursors:
+            self._release_caret(caret)
+        self.extra_cursors = []
+        self._release_previous_cursors()
+        self.follow_cursors = False
+        self.cursor_insert = False
+        self.services = None
+        self.document = document
+        self.cursor = 0
+        self.visual_anchor = None
+        self.block_replay = None
+        self.block_insert = None
+        self.mode = "normal"
+        self.insert_repeat = None
+        self.goal_column = None
+        self._setup_language()
+
+    def close(self):
+        if self.services is not None:
+            self.services.close()
+
+    def poll(self):
+        if self.services is not None:
+            self.services.poll()
+
+    @property
+    def tab_width(self):
+        return LANGUAGES[self.language].tab_width if self.language else 8
+
+    def feed(self, key):
+        self._feed(key, typed=True)
+
+    def _feed(self, key, *, typed):
+        if self.closed:
+            return
+        self.status = ""
+        if self.prompt:
+            if typed and self.recording_register:
+                self.recorded_keys.append(key)
+            self._prompt_key(key)
+            return
+        command = self.input.feed(key, self.mode, recording=bool(self.recording_register))
+        if typed and self.recording_register and (command is None or command.name != "macro_stop"):
+            self.recorded_keys.append(key)
+        if command is None:
+            return
+        self._run(command)
+
+    def _run(self, command, *, remember=True):
+        repeat = None
+        before = self.document.change_count
+        inserting = self.mode == "insert"
+        if remember and not inserting and command.name in CHANGE_COMMANDS:
+            extent = self._visual_extent() if command.name == "visual_edit" else None
+            repeat = ChangeRepeat(command, extent)
+
+        keeps_visual_column = self.visual_anchor is not None and command.name in {
+            "visual_char", "visual_line", "visual_block", "visual_edit", "visual_swap",
+        }
+        if command.motion not in {"j", "k", "gg", "G", "next_line"} and not keeps_visual_column:
+            self.goal_column = None
+        if self._should_cascade(command):
+            self._cascade(command)
+        else:
+            getattr(self, "_" + command.name)(command)
+
+        if not remember:
+            return
+        if inserting:
+            self._remember_insert(command)
+        elif repeat is not None:
+            if self.mode == "insert":
+                self.insert_repeat = repeat
+            elif before != self.document.change_count:
+                if repeat.extent is not None and command.text in {"put", "put_keep_register"}:
+                    # Vim records the selection deletion performed by Visual put.
+                    operation = "delete" if command.text == "put" else "delete_keep_register"
+                    repeat.command = replace(command, text=operation)
+                self.last_change = repeat
+
+    def _remember_insert(self, command):
+        if command.name in {"finish_insert", "insert_motion"}:
+            if command.name == "insert_motion" and self.block_insert is not None:
+                self.insert_repeat.insert_commands.append(command)
+                return
+            if self.insert_repeat is not None:
+                self.insert_repeat.insert_commands.append(Command("finish_insert"))
+                self.last_change = self.insert_repeat
+                self.insert_repeat = None
+            return
+        if self.insert_repeat is None:
+            self.insert_repeat = ChangeRepeat(Command("insert"))
+        self.insert_repeat.insert_commands.append(command)
+
+    def _repeat_change(self, command):
+        repeat = self.last_change
+        if repeat is None:
+            return
+        if repeat.extent is not None:
+            self._restore_visual_extent(repeat.extent)
+        elif command.counted:
+            repeat.command = replace(repeat.command, count=command.count, counted=True)
+        self._run(repeat.command, remember=False)
+        if self.mode == "insert":
+            for insert_command in repeat.insert_commands:
+                self._run(insert_command, remember=False)
+
+    def _place_cursor(self, command):
+        doc = self.document
+        if self.visual_anchor is not None:
+            first, last = sorted((doc.coordinates(self.visual_anchor)[0], doc.coordinates(self.cursor)[0]))
+            self._visual_exit(None)
+            row, column = doc.coordinates(self.cursor)
+            cell = self._display_column(row, column)
+            for target in range(first, last + 1):
+                self._toggle_caret(self._at_display_column(target, cell), 1)
+            self.follow_cursors = True
+        else:
+            self.follow_cursors = False
+            self._toggle_caret(self.cursor, command.count if command.counted else 0)
+
+    def _toggle_caret(self, offset, count):
+        for caret in self.extra_cursors:
+            if caret.position.offset == offset:
+                if count != 1:
+                    self.extra_cursors.remove(caret)
+                    self._release_caret(caret)
+                return
+        if count != 2:
+            self.extra_cursors.append(Caret(self.document.track(offset, undoable=True)))
+
+    def _follow_cursors(self, command):
+        self.follow_cursors = command.count == 1 if command.count else not self.follow_cursors
+
+    def _jump_cursor(self, command):
+        carets = self.extra_cursors
+        if not carets and self.previous_cursors is not None:
+            carets = self.previous_cursors[1]
+        positions = sorted({caret.position.offset for caret in carets})
+        if positions:
+            if command.text == "[":
+                index = bisect_left(positions, self.cursor) - command.count
+            else:
+                index = bisect_right(positions, self.cursor) + command.count - 1
+            self.cursor = positions[index % len(positions)]
+
+    def _release_caret(self, caret):
+        self.document.release(caret.position)
+        if caret.insert_start is not None:
+            self.document.release(caret.insert_start)
+
+    def _release_previous_cursors(self):
+        if self.previous_cursors is not None:
+            position, carets = self.previous_cursors
+            self.document.release(position)
+            for caret in carets:
+                self._release_caret(caret)
+            self.previous_cursors = None
+
+    def _clear_cursors(self, command):
+        if not self.extra_cursors:
+            return
+        self._release_previous_cursors()
+        doc = self.document
+        self.previous_cursors = doc.track(self.cursor, undoable=True), self.extra_cursors
+        registers = {caret.position.offset: caret.register for caret in self.extra_cursors}
+        registers[self.cursor] = self.register
+        pieces = [register.text.removesuffix(doc.line_ending)
+                  for _, register in sorted(registers.items()) if register.text]
+        if pieces:
+            self.register = Register(doc.line_ending.join(pieces) + doc.line_ending, linewise=True)
+        self.extra_cursors = []
+
+    def _restore_cursors(self, command):
+        if self.extra_cursors or self.previous_cursors is None:
+            return
+        position, self.extra_cursors = self.previous_cursors
+        self.cursor = self._normal_position(position.offset)
+        self.document.release(position)
+        self.previous_cursors = None
+
+    def _should_cascade(self, command):
+        if not self.extra_cursors:
+            return False
+        if self.mode == "insert":
+            return self.cursor_insert
+        if self.mode != "normal":
+            return False
+        if command.name == "motion":
+            return self.follow_cursors and command.motion in RELATIVE_MOTIONS
+        return command.name in CURSOR_EDITS
+
+    def _store_caret(self, caret, mode):
+        caret.position.offset = self.cursor
+        caret.register, caret.column = self.register, self.goal_column
+        caret.insert_count = self.insert_count
+        if mode == "insert":
+            if caret.insert_start is None:
+                caret.insert_start = self.document.track(self.insert_start, right=False)
+            else:
+                caret.insert_start.offset = self.insert_start
+        elif caret.insert_start is not None:
+            self.document.release(caret.insert_start)
+            caret.insert_start = None
+
+    def _load_caret(self, caret):
+        self.cursor = caret.position.offset
+        self.register, self.goal_column = caret.register, caret.column
+        self.insert_start = caret.insert_start.offset if caret.insert_start is not None else self.cursor
+        self.insert_count = caret.insert_count
+
+    def _merge_carets(self, primary, marked):
+        survivors = [primary] if marked else []
+        seen = {primary.position.offset}
+        for caret in self.extra_cursors:
+            if caret is primary:
+                continue
+            if caret.position.offset in seen:
+                self._release_caret(caret)
+            else:
+                seen.add(caret.position.offset)
+                survivors.append(caret)
+        self.extra_cursors = survivors
+
+    def _cascade(self, command):
+        doc = self.document
+        mode = self.mode
+        primary = next((c for c in self.extra_cursors if c.position.offset == self.cursor), None)
+        marked = primary is not None
+        if primary is None:
+            primary = Caret(doc.track(self.cursor))
+        self._store_caret(primary, mode)
+        others = sorted((c for c in self.extra_cursors if c is not primary), key=lambda c: c.position.offset)
+        moving_insert = command.name == "insert_motion"
+        normal_motion = command.name == "motion"
+        moves_only = normal_motion or moving_insert
+        undo_cursor = self.cursor
+        if moving_insert and doc.pending is not None:
+            if doc.pending.changes:
+                doc.commit(self._normal_position(self.cursor))
+                undo_cursor = None
+            else:
+                undo_cursor = doc.pending.before_cursor
+                doc.commit(self.cursor)
+        elif not moves_only:
+            doc.begin(undo_cursor)
+            undo_cursor = doc.pending.before_cursor
+
+        primary_mode = mode
+        with doc.defer_commit():
+            for caret in [primary, *others]:
+                if marked and caret is not primary and not moves_only and caret.position.offset == primary.position.offset:
+                    continue
+                self.mode = mode
+                self._load_caret(caret)
+                if command.motion not in {"j", "k"}:
+                    self.goal_column = None
+                if moving_insert:
+                    self.cursor = self._motion_target(command, insert=True)
+                    self.insert_start, self.insert_count = self.cursor, 1
+                else:
+                    getattr(self, "_" + command.name)(command)
+                self._store_caret(caret, self.mode)
+                if caret is primary:
+                    primary_mode = self.mode
+                    if command.name == "change" and primary_mode != "insert":
+                        break
+
+        self.mode = primary_mode
+        self.cursor_insert = self.mode == "insert"
+        self._load_caret(primary)
+        self._merge_carets(primary, marked)
+        if not marked:
+            self._release_caret(primary)
+        if moving_insert:
+            doc.begin(self.cursor if undo_cursor is None else undo_cursor)
+        elif not normal_motion:
+            doc.pending.before_cursor = undo_cursor
+            if self.mode == "normal":
+                doc.commit(self.cursor)
+
+    def _macro_record(self, command):
+        register = command.text
+        if len(register) != 1 or not register.isascii() or not register.isalpha():
+            self._stop_playback("Choose a macro register from a to z")
+            return
+        previous = self.macros.get(register.lower(), ()) if register.isupper() else ()
+        self.recording_register = register.lower()
+        self.recorded_keys = list(previous)
+
+    def _macro_stop(self, command):
+        self.macros[self.recording_register] = tuple(self.recorded_keys)
+        self.recording_register = ""
+        self.recorded_keys = []
+
+    def _macro_play(self, command):
+        register = self.last_macro if command.text == "@" else command.text.lower()
+        keys = self.macros.get(register)
+        if keys is None:
+            message = f"Macro @{register} is empty" if register else "No previous macro"
+            self._stop_playback(message)
+            return
+        self.last_macro = register
+        if not keys:
+            return
+        if self.playback is not None:
+            self._play_keys(keys, command.count)
+            return
+        self.playback = MacroPlayback()
+        try:
+            with self.document.group_changes():
+                self._play_keys(keys, command.count)
+        finally:
+            if self.playback.stopped:
+                self.input.reset()
+            self.playback = None
+
+    def _play_keys(self, keys, count):
+        playback = self.playback
+        if playback.depth >= MACRO_DEPTH:
+            self._stop_playback("Macro nesting limit reached")
+            return
+        playback.depth += 1
+        try:
+            for _ in range(count):
+                for key in keys:
+                    if playback.stopped or self.closed:
+                        return
+                    if playback.keys_left == 0:
+                        self._stop_playback("Macro input limit reached")
+                        return
+                    playback.keys_left -= 1
+                    self._feed(key, typed=False)
+        finally:
+            playback.depth -= 1
+
+    def _stop_playback(self, status):
+        self.status = status
+        if self.playback is not None:
+            self.playback.stopped = True
+
+    def _invalid_motion(self, command):
+        if self.playback is not None:
+            self._stop_playback("Invalid operator motion")
+
+    def execute(self, command):
+        command = command.strip()
+        if command in {"q", "q!", "quit", "quit!"}:
+            if self.document.dirty and not command.endswith("!"):
+                self.status = "No write since last change (use :q! to discard)"
+            else:
+                self.closed = True
+        elif command in {"w", "write", "wq", "x"}:
+            try:
+                self.document.save(insert_final_newline=self.config.insert_final_newline)
+            except (OSError, ValueError) as error:
+                self.status = str(error)
+                return
+            self.status = f"{self.document.path} written"
+            if self.services is not None:
+                self.services.save()
+            self.closed = command in {"wq", "x"}
+        elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
+            if self.services is None:
+                self.status = "No language server configured for this file"
+            else:
+                self.services.command(command)
+        elif command:
+            self.status = f"Unknown command: {command}"
+
+    def _prompt(self, command):
+        self.prompt, self.prompt_text = command.text, ""
+
+    def _prompt_key(self, key):
+        if key == "<Esc>":
+            self.prompt = ""
+        elif key == "<BS>":
+            if self.prompt_text:
+                self.prompt_text = self.prompt_text[:-1]
+            else:
+                self.prompt = ""
+        elif key == "<CR>":
+            prompt, self.prompt = self.prompt, ""
+            if prompt == ":":
+                self.execute(self.prompt_text)
+            else:
+                self.search_pattern = self.prompt_text or self.search_pattern
+                self.search_forward = prompt == "/"
+                self._search(self.search_forward, 1)
+        elif len(key) == 1:
+            self.prompt_text += key
+
+    def _search_matches(self):
+        if not self.search_pattern:
+            self.status = "No previous search pattern"
+            return []
+        try:
+            pattern = regex.compile(self.search_pattern, regex.MULTILINE)
+            matches = [match.start() for match in pattern.finditer(self.document.text, timeout=0.2)]
+        except (regex.error, TimeoutError) as error:
+            self.status = str(error)
+            return []
+        if not matches:
+            self.status = f"Pattern not found: {self.search_pattern}"
+        return matches
+
+    def _search(self, forward, count):
+        matches = self._search_matches()
+        if not matches:
+            return
+        if forward:
+            index = bisect_right(matches, self.cursor) + count - 1
+        else:
+            index = bisect_left(matches, self.cursor) - count
+        self.cursor = self._normal_position(matches[index % len(matches)])
+
+    def _search_word(self, command):
+        row, column = self.document.coordinates(self.cursor)
+        line = self.document.line(row)
+        fallback = None
+        for start, end, _, blank in word_runs(line, False):
+            if blank or end <= column:
+                continue
+            word = line[start:end]
+            if KEYWORD.match(word):
+                self.search_pattern = r"(?<!\w)" + regex.escape(word) + r"(?!\w)"
+                break
+            if fallback is None:
+                fallback = start, word
+        else:
+            if fallback is None:
+                self.status = "No word under cursor"
+                return
+            start, word = fallback
+            self.search_pattern = regex.escape(word)
+        self.search_forward = command.text == "*"
+        self.cursor = self.document.offset(row, start)
+        self._search(self.search_forward, command.count)
+
+    def _mark_search_matches(self, command):
+        doc = self.document
+        marked = {caret.position.offset for caret in self.extra_cursors}
+        previous_row = -1
+        for offset in self._search_matches():
+            row = doc.rope.char_to_line(offset)
+            if row != previous_row:
+                previous_row = row
+                line_start = doc.line_start(row)
+                columns = [match.start() for match in GRAPHEME.finditer(doc.line(row))] or [0]
+            column = columns[max(0, bisect_right(columns, offset - line_start) - 1)]
+            position = line_start + column
+            if position not in marked:
+                marked.add(position)
+                self.extra_cursors.append(Caret(doc.track(position, undoable=True)))
+
+    def _next_search(self, command):
+        self._search(self.search_forward, command.count)
+
+    def _previous_search(self, command):
+        self._search(not self.search_forward, command.count)
+
+    def _normal_position(self, offset):
+        row, column = self.document.coordinates(offset)
+        starts = [match.start() for match in GRAPHEME.finditer(self.document.line(row))]
+        index = bisect_right(starts, column) - 1
+        return self.document.line_start(row) + (starts[max(index, 0)] if starts else 0)
+
+    def _horizontal(self, row, column, shift, *, insert=False):
+        line = self.document.line(row)
+        columns = [match.start() for match in GRAPHEME.finditer(line)]
+        if insert or not columns:
+            columns.append(len(line))
+        index = bisect_right(columns, column) - 1
+        return self.document.line_start(row) + columns[min(max(index + shift, 0), len(columns) - 1)]
+
+    def _vertical(self, row, column, shift, *, insert=False):
+        if self.goal_column is None:
+            self.goal_column = self._display_column(row, column)
+            if self.mode == "visual-block" and self.document.line(row)[column:column + 1] == "\t":
+                self.goal_column += cell_width("\t", self.goal_column, self.tab_width) - 1
+        target = min(max(row + shift, 0), self.document.line_count - 1)
+        if target == row:
+            return self.cursor
+        return self._at_display_column(target, self.goal_column, allow_eol=insert)
+
+    def _display_column(self, row, column):
+        return self._display_text(self.document.line(row)[:column], 0)
+
+    def _display_text(self, text, cells):
+        for match in GRAPHEME.finditer(text):
+            cells += cell_width(match[0], cells, self.tab_width)
+        return cells
+
+    def _at_display_column(self, row, column, *, allow_eol=False):
+        doc = self.document
+        start = position = doc.line_start(row)
+        cells = 0
+        for match in GRAPHEME.finditer(doc.line(row)):
+            position = start + match.start()
+            cells += cell_width(match[0], cells, self.tab_width)
+            if cells > column:
+                return position
+        return doc.line_end(row) if allow_eol else position
+
+    def _word(self, motion, count, *, operator=False, include_current=False):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        direction = -1 if motion.lower() == "b" else 1
+        edge = motion.lower() == "e"
+        previous_row = row
+        for target in range(row, doc.line_count if direction > 0 else -1, direction):
+            line = doc.line(target)
+            offsets = [last if edge else start for start, _, last, blank in word_runs(line, motion.isupper())
+                       if not blank]
+            if not line and not edge:
+                offsets.append(0)
+            for offset in offsets[::direction]:
+                if target == row:
+                    relative = (offset - column) * direction
+                    if relative < 0 or (relative == 0 and not include_current):
+                        continue
+                count -= 1
+                if not count:
+                    if operator and target > previous_row:
+                        if doc.line(previous_row):
+                            return doc.line_end(previous_row)
+                        return doc.line_start(previous_row + 1)
+                    return doc.line_start(target) + offset
+                previous_row = target
+        if direction < 0:
+            return 0
+        return doc.line_end(doc.line_count - 1)
+
+    def _find_arguments(self, command):
+        if command.motion == "," and self.last_find is not None:
+            motion, character = self.last_find
+            return motion.swapcase(), character
+        if command.motion in {";", ","}:
+            return self.last_find
+        return command.motion, command.text
+
+    def _find_target(self, command, row, column):
+        arguments = self._find_arguments(command)
+        if arguments is None:
+            return None
+        motion, character = arguments
+        if command.motion not in {";", ","}:
+            self.last_find = arguments
+        direction = 1 if motion.islower() else -1
+        till = motion.lower() == "t"
+        graphemes = list(GRAPHEME.finditer(self.document.line(row)))
+        matches = 0
+        indices = range(len(graphemes)) if direction > 0 else range(len(graphemes) - 1, -1, -1)
+        for index in indices:
+            match = graphemes[index]
+            if (match.start() - column) * direction <= 0 or not match[0].startswith(character):
+                continue
+            target = graphemes[index - direction].start() if till else match.start()
+            if target == column and command.motion in {";", ","}:
+                continue
+            matches += 1
+            if matches == command.count:
+                return self.document.line_start(row) + target
+        if self.playback is not None:
+            self._stop_playback("Character not found on this line")
+        return None
+
+    def _row_objects(self, row, big):
+        doc = self.document
+        start = doc.line_start(row)
+        runs = [(start + first, start + end, blank)
+                for first, end, _, blank in word_runs(doc.line(row), big)]
+        if not runs and row + 1 < doc.line_count:
+            runs.append((start, doc.line_start(row + 1), True))
+        return runs
+
+    def _word_object(self, command, offset, *, backward=False):
+        doc = self.document
+        row, _ = doc.coordinates(offset)
+        big, around = command.motion[-1].isupper(), command.motion.startswith("a")
+        runs = self._row_objects(row, big)
+        if not runs:
+            return None
+        index = next((i for i, (_, end, _) in enumerate(runs) if end > offset), len(runs) - 1)
+        start, end, blank = runs[index]
+        count = command.count - (not around or not blank)
+        direction = -1 if backward else 1
+        for target in range(row, -1 if backward else doc.line_count, direction):
+            candidates = runs[:index][::-1] if backward else runs[index + 1:]
+            if target != row:
+                candidates = self._row_objects(target, big)[::direction]
+            for first, last, is_blank in candidates:
+                if not count:
+                    break
+                start, end = min(start, first), max(end, last)
+                if not around or not is_blank:
+                    count -= 1
+            if not count:
+                break
+        if count:
+            return None
+        if around:
+            end_row, end_column = doc.coordinates(end)
+            suffix = doc.line(end_row)[end_column:] if end < doc.line_end(end_row) else ""
+            trailing = len(suffix) - len(suffix.lstrip(" \t"))
+            if trailing and not blank:
+                end += trailing
+            elif not blank:
+                start_row, _ = doc.coordinates(start)
+                prefix = doc.rope.slice(doc.line_start(start_row), start)
+                previous = prefix.rstrip(" \t")
+                if previous:
+                    start -= len(prefix) - len(previous)
+        return start, end
+
+    def _visual_word_object(self, command):
+        if self.mode == "visual-block":
+            return
+        doc = self.document
+        extending = self.cursor != self.visual_anchor
+        backward = extending and self.cursor < self.visual_anchor
+        row, column = doc.coordinates(self.cursor)
+        offset = self.cursor
+        if extending:
+            offset = self._horizontal(row, column, -1 if backward else 1, insert=True)
+            if backward and offset == self.cursor and row:
+                offset = self._normal_position(doc.line_end(row - 1))
+        bounds = self._word_object(command, offset, backward=backward)
+        if bounds is None:
+            return
+        start, end = bounds
+        if not extending:
+            self.visual_anchor = start
+        if backward:
+            self.cursor = start
+        else:
+            self.cursor = self._normal_position(max(start, end - 1))
+        self.mode = "visual"
+
+    def _motion_target(self, command, *, insert=False, operator=False):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        motion, count = command.motion, command.count
+        if motion in FIND_MOTIONS:
+            return self._find_target(command, row, column)
+        if motion in {"h", "l"}:
+            return self._horizontal(row, column, count if motion == "l" else -count,
+                                    insert=insert or operator)
+        if motion in {"j", "k"}:
+            return self._vertical(row, column, count if motion == "j" else -count, insert=insert)
+        if motion in {"w", "W", "b", "B", "e", "E"}:
+            return self._word(motion, count, operator=operator and motion in {"w", "W"})
+        if motion == "0":
+            return doc.line_start(row)
+        if motion == "$":
+            return doc.line_end(min(row + count - 1, doc.line_count - 1))
+        if motion == "next_line":
+            target = min(row + count, doc.line_count - 1)
+            if target == row:
+                return self.cursor
+            self.goal_column = None
+            return self._normal_position(self._first_nonblank(target))
+        if motion in {"gg", "G"}:
+            target = min(count - 1, doc.line_count - 1) if command.counted or motion == "gg" else doc.line_count - 1
+            return self._vertical(row, column, target - row, insert=insert)
+        return self._normal_position(self._first_nonblank(row))
+
+    def _first_nonblank(self, row):
+        line = self.document.line(row)
+        return self.document.line_start(row) + len(line) - len(line.lstrip(" \t"))
+
+    def _motion(self, command):
+        visual = self.visual_anchor is not None
+        target = self._motion_target(command, insert=visual)
+        if target is None:
+            return
+        if self.playback is not None and target == self.cursor and command.motion in {"h", "j", "k", "l"}:
+            self._stop_playback("Motion reached a document boundary")
+        self.cursor = target if visual else self._normal_position(target)
+        if command.motion == "$":
+            self.goal_column = float("inf")
+
+    def _insert_motion(self, command):
+        if self.block_insert is not None:
+            target = self._motion_target(command, insert=True)
+            end = self.document.line_end(self.block_insert.rectangle.first) - self.block_insert.suffix
+            if self.insert_start <= target <= end:
+                self.cursor = target
+                return
+        self.block_insert = None
+        self.document.commit(self.cursor)
+        self.cursor = self._motion_target(command, insert=True)
+        self.document.begin(self.cursor)
+        self.insert_start, self.insert_count = self.cursor, 1
+        self.insert_linewise = False
+        self.insert_redo_row = None
+
+    def _insert(self, command):
+        self.document.begin(self.cursor)
+        self.insert_start, self.insert_count = self.cursor, command.count
+        self.insert_linewise = False
+        self.insert_redo_row = None
+        self.mode = "insert"
+
+    def _append(self, command):
+        self._insert(command)
+        row, column = self.document.coordinates(self.cursor)
+        self.cursor = self._horizontal(row, column, 1, insert=True)
+        self.insert_start = self.cursor
+        self.document.pending.before_cursor = self.cursor
+
+    def _insert_first(self, command):
+        self._insert(command)
+        row, _ = self.document.coordinates(self.cursor)
+        self.cursor = self._first_nonblank(row)
+        self.insert_start = self.cursor
+        self.document.pending.before_cursor = self.cursor
+
+    def _append_end(self, command):
+        self._insert(command)
+        self.cursor = self.document.line_end(self.document.coordinates(self.cursor)[0])
+        self.insert_start = self.cursor
+        self.document.pending.before_cursor = self.cursor
+
+    def _open_below(self, command):
+        original = self.cursor
+        self._append_end(command)
+        self.document.pending.before_cursor = original
+        self._newline(command)
+        self.insert_start = self.cursor
+        self.insert_linewise = True
+
+    def _open_above(self, command):
+        self._insert(command)
+        self.cursor = self.document.line_start(self.document.coordinates(self.cursor)[0])
+        self.document.replace(self.cursor, self.cursor, self.document.line_ending)
+        self.insert_start = self.cursor
+        self.insert_linewise = True
+
+    def _type(self, text):
+        self.document.replace(self.cursor, self.cursor, text)
+        self.cursor += len(text)
+
+    def _insert_text(self, command):
+        self._type(command.text)
+
+    def _newline(self, command):
+        self._type(self.document.line_ending)
+
+    def _tab(self, command):
+        if not self.language:
+            self._type("\t")
+            return
+        row, column = self.document.coordinates(self.cursor)
+        cells = 0
+        for match in GRAPHEME.finditer(self.document.line(row)[:column]):
+            cells += cell_width(match[0], cells, self.tab_width)
+        self._type(" " * (self.tab_width - cells % self.tab_width))
+
+    def _backspace(self, command):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        if column:
+            start = self._horizontal(row, column, -1, insert=True)
+        elif row:
+            start = doc.line_end(row - 1)
+        else:
+            return
+        doc.replace(start, self.cursor, "")
+        self.cursor = start
+
+    def _forward_delete(self, command):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        end = self._horizontal(row, column, 1, insert=True)
+        if end == self.cursor and row + 1 < doc.line_count:
+            end = doc.line_start(row + 1)
+        doc.replace(self.cursor, end, "")
+
+    def _finish_insert(self, command):
+        doc = self.document
+        if self.insert_count > 1 and self.cursor >= self.insert_start:
+            inserted = doc.rope.slice(self.insert_start, self.cursor)
+            separation = doc.line_ending if self.insert_linewise else ""
+            self._type((separation + inserted) * (self.insert_count - 1))
+        block_cursor = self._finish_block_insert() if self.block_insert is not None else None
+        row, column = doc.coordinates(self.cursor)
+        self.cursor = self._horizontal(row, column, -1, insert=True)
+        if block_cursor is not None:
+            self.cursor = self._normal_position(block_cursor)
+        redo_cursor = doc.pending.before_cursor if self.insert_linewise else self.insert_start
+        if self.insert_redo_row is not None:
+            redo_cursor = doc.line_start(min(self.insert_redo_row, doc.line_count - 1))
+        doc.commit(min(redo_cursor, len(doc.rope)))
+        self.mode = "normal"
+
+    def _line_operation(self, first, last, name, *, first_nonblank=False):
+        doc = self.document
+        _, column = doc.coordinates(self.cursor)
+        start, end = self._line_bounds(first, last)
+        text = doc.rope.slice(start, end)
+        if last + 1 == doc.line_count:
+            text += doc.line_ending
+        self.register = Register(text, linewise=True)
+        if name == "yank":
+            return
+        if name == "change":
+            end = doc.line_end(last)
+        elif first and last + 1 == doc.line_count:
+            start = doc.line_end(first - 1)
+        self._replace_operator(start, end, name)
+        if name == "delete":
+            row = min(first, doc.line_count - 1)
+            if first_nonblank:
+                column = self._first_nonblank(row) - doc.line_start(row)
+            self.cursor = self._normal_position(doc.offset(row, column))
+            doc.commit(self.cursor)
+
+    def _line_bounds(self, first, last):
+        doc = self.document
+        end = doc.line_start(last + 1) if last + 1 < doc.line_count else doc.line_end(last)
+        return doc.line_start(first), end
+
+    def _visual_char(self, command):
+        self._set_visual("visual", command.count)
+
+    def _visual_line(self, command):
+        self._set_visual("visual-line", command.count)
+
+    def _visual_block(self, command):
+        self._set_visual("visual-block", command.count)
+
+    def _set_visual(self, mode, count):
+        if self.mode == mode:
+            self._visual_exit(None)
+            return
+        if self.visual_anchor is None:
+            self.visual_anchor = self.cursor
+            if count > 1:
+                row, column = self.document.coordinates(self.cursor)
+                if mode == "visual-line":
+                    self.cursor = self._vertical(row, column, count - 1)
+                else:
+                    self.cursor = self._horizontal(row, column, count - 1)
+        self.mode = mode
+
+    def _visual_exit(self, command):
+        self.visual_anchor = None
+        self.block_replay = None
+        self.mode = "normal"
+        self.cursor = self._normal_position(self.cursor)
+
+    def _visual_swap(self, command):
+        if self.mode == "visual-block" and command.text == "O":
+            self._swap_block_corners()
+            return
+        self.cursor, self.visual_anchor = self.visual_anchor, self.cursor
+        self.goal_column = None
+
+    def _block_rectangle(self):
+        if self.block_replay is not None:
+            return self.block_replay
+        doc = self.document
+        anchor_row, anchor_column = doc.coordinates(self.visual_anchor)
+        row, column = doc.coordinates(self.cursor)
+        start_left, start_end = cell_bounds(doc.line(anchor_row), anchor_column, self.tab_width)
+        left, end = cell_bounds(doc.line(row), column, self.tab_width)
+        right = None if self.goal_column == float("inf") else max(start_end, end)
+        return Rectangle(min(row, anchor_row), max(row, anchor_row), min(start_left, left), right)
+
+    def _swap_block_corners(self):
+        rect = self._block_rectangle()
+        doc = self.document
+        row = doc.coordinates(self.cursor)[0]
+        anchor_row = doc.coordinates(self.visual_anchor)[0]
+        right = rect.right - 1 if rect.right is not None else float("inf")
+        destination = self._at_display_column(row, right, allow_eol=True)
+        if destination == self.cursor:
+            self.visual_anchor = self._at_display_column(anchor_row, right, allow_eol=True)
+            self.cursor = self._at_display_column(row, rect.left, allow_eol=True)
+            self.goal_column = rect.left
+        else:
+            self.visual_anchor = self._at_display_column(anchor_row, rect.left, allow_eol=True)
+            self.cursor = destination
+            self.goal_column = right
+
+    def _visual_bounds(self):
+        doc = self.document
+        start, last = sorted((self.visual_anchor, self.cursor))
+        first_row, _ = doc.coordinates(start)
+        last_row, column = doc.coordinates(last)
+        if self.mode == "visual-line":
+            start, end = self._line_bounds(first_row, last_row)
+        else:
+            end = self._horizontal(last_row, column, 1, insert=True)
+            if end == last and last_row + 1 < doc.line_count:
+                end = doc.line_start(last_row + 1)
+        return start, end, first_row, last_row
+
+    def _visual_extent(self):
+        doc = self.document
+        if self.mode == "visual-block":
+            rect = self._block_rectangle()
+            cells = rect.right - rect.left if rect.right is not None else 0
+            return VisualExtent(self.mode, rect.last - rect.first, cells, rect.right is None)
+        start, end, first, last = self._visual_bounds()
+        if self.mode == "visual-line":
+            return VisualExtent(self.mode, last - first, 0, False)
+        stop_column = min(end, doc.line_end(last)) - doc.line_start(last)
+        cells = self._display_column(last, stop_column)
+        if end > doc.line_end(last):
+            cells += 1
+        if first == last:
+            cells -= self._display_column(first, start - doc.line_start(first))
+        return VisualExtent(self.mode, last - first, cells, self.goal_column == float("inf"))
+
+    def _restore_visual_extent(self, extent):
+        doc = self.document
+        self.mode = extent.mode
+        self.visual_anchor = self.cursor
+        row, column = doc.coordinates(self.cursor)
+        last_row = min(row + extent.rows, doc.line_count - 1)
+        start_cell = self._display_column(row, column)
+        if extent.mode == "visual-block":
+            right = None if extent.to_eol else start_cell + extent.cells
+            self.block_replay = Rectangle(row, last_row, start_cell, right)
+            self.cursor = self._at_display_column(last_row, start_cell, allow_eol=True)
+        elif extent.mode == "visual-line":
+            self.goal_column = start_cell
+            self.cursor = self._at_display_column(last_row, start_cell, allow_eol=True)
+        elif extent.to_eol:
+            self.goal_column = float("inf")
+            self.cursor = doc.line_end(last_row)
+        else:
+            if extent.rows == 0 and doc.line(row)[column:column + 1] == "\t":
+                # A Normal-mode cursor occupies the last display cell of a tab.
+                start_cell += cell_width("\t", start_cell, self.tab_width) - 1
+            cell = extent.cells - 1 + (start_cell if extent.rows == 0 else 0)
+            self.cursor = self._at_display_column(last_row, max(0, cell), allow_eol=True)
+
+    def _block_edit(self, command):
+        doc = self.document
+        rect = self._block_rectangle()
+        operation = command.text
+        source = self.register
+        self._visual_exit(None)
+        self.goal_column = None
+        self.cursor = self._at_display_column(rect.first, rect.left)
+        if operation in {"block_insert", "block_append"}:
+            self._start_block_insert(rect, append=operation == "block_append", keep_cursor=True)
+            return
+
+        rows = range(rect.first, rect.last + 1)
+        slices = [slice_cells(doc.line(row), rect.left, rect.right, self.tab_width) for row in rows]
+        if not command.motion and operation not in {"put_keep_register", "delete_keep_register"}:
+            width = rect.right - rect.left if rect.right is not None else max(item.cells for item in slices)
+            lines = []
+            for row, item in zip(rows, slices, strict=True):
+                if rect.right is None and line_width(doc.line(row), self.tab_width) < rect.left:
+                    lines.append(" " * (width + 1))
+                else:
+                    lines.append(item.selected)
+            self.register = Register(doc.line_ending.join(lines), block_width=max(1, width))
+        if operation == "yank" and not command.motion:
+            return
+
+        doc.begin(self.cursor)
+        replacing_with_newline = command.motion == "replace" and command.text == "\n"
+        for row, item in zip(reversed(rows), reversed(slices), strict=True):
+            if not item.cells:
+                continue
+            text = ""
+            if replacing_with_newline:
+                text = doc.line_ending
+            elif command.motion == "replace":
+                width = cell_width(command.text, rect.left, self.tab_width)
+                repeats, remaining = divmod(item.cells, width)
+                text = command.text * repeats + " " * remaining
+            start = doc.line_start(row)
+            doc.replace(start + item.start, start + item.end, item.replacement(text))
+        if not command.motion and operation == "change":
+            self._start_block_insert(rect, append=False, keep_cursor=False)
+            return
+        if not command.motion and operation in {"put", "put_keep_register"} and source.text:
+            self._replace_block_with(rect, source, command.count, before=operation == "put_keep_register")
+        elif replacing_with_newline:
+            self.cursor = doc.line_start(rect.first)
+        else:
+            self.cursor = self._at_display_column(rect.first, rect.left)
+        doc.commit(self.cursor)
+
+    def _insert_at_cell(self, row, column, text, *, pad):
+        doc = self.document
+        item = insertion_at(doc.line(row), column, self.tab_width, pad=pad)
+        if item is None:
+            return None
+        start = doc.line_start(row)
+        doc.replace(start + item.start, start + item.end, item.replacement(text))
+        return start + item.start + len(item.before)
+
+    def _block_insert_column(self, rect, row, append):
+        if not append:
+            return rect.left
+        if rect.right is None:
+            return line_width(self.document.line(row), self.tab_width)
+        return rect.right
+
+    def _start_block_insert(self, rect, *, append, keep_cursor):
+        doc = self.document
+        doc.begin(self.cursor)
+        column = self._block_insert_column(rect, rect.first, append)
+        line = doc.line(rect.first)
+        item = insertion_at(line, column, self.tab_width, pad=append)
+        start = doc.line_start(rect.first)
+        if item is None:
+            at = doc.line_end(rect.first)
+        else:
+            at = start + item.start
+            if keep_cursor and not append and item.before and item.start < len(line):
+                # On the first line Vim starts before a glyph that straddles
+                # the left edge. Such an insert doesn't fan out to the block.
+                self._insert(Command("insert"))
+                self.cursor = self.insert_start = at
+                return
+            doc.replace(at, start + item.end, item.replacement())
+            at += len(item.before)
+        self.block_insert = BlockInsert(rect, append, keep_cursor, self.cursor, doc.line_end(rect.first) - at)
+        self.cursor = self.insert_start = at
+        self.insert_count = 1
+        self.insert_linewise = False
+        self.insert_redo_row = None
+        self.mode = "insert"
+
+    def _finish_block_insert(self):
+        block, self.block_insert = self.block_insert, None
+        doc = self.document
+        rect = block.rectangle
+        end = doc.line_end(rect.first) - block.suffix
+        if doc.coordinates(self.cursor)[0] != rect.first or not self.insert_start <= self.cursor <= end:
+            return None
+        text = doc.rope.slice(self.insert_start, end)
+        if text:
+            for row in range(rect.first + 1, rect.last + 1):
+                column = self._block_insert_column(rect, row, block.append)
+                self._insert_at_cell(row, column, text, pad=block.append)
+        if block.keep_cursor:
+            return block.cursor
+        return None
+
+    def _put_block(self, source, row, column, count):
+        doc = self.document
+        lines = source.text.split(doc.line_ending)
+        missing = row + len(lines) - doc.line_count
+        if missing > 0:
+            end = len(doc.rope)
+            doc.replace(end, end, doc.line_ending * missing)
+        cursor = doc.line_start(row)
+        for index, line in enumerate(lines):
+            text = line
+            if count > 1:
+                width = line_width(line, self.tab_width)
+                separator = " " * max(source.block_width - width, 0)
+                text = (line + separator) * (count - 1) + line
+            at = self._insert_at_cell(row + index, column, text, pad=True)
+            if index == 0:
+                cursor = at
+        return self._normal_position(cursor)
+
+    def _replace_block_with(self, rect, source, count, *, before):
+        doc = self.document
+        if source.block_width:
+            self.cursor = self._put_block(source, rect.first, rect.left, count)
+        elif source.linewise:
+            row = rect.first if before else rect.last + 1
+            text = source.text * count
+            if row == doc.line_count:
+                start = len(doc.rope)
+                doc.replace(start, start, doc.line_ending + text.removesuffix(doc.line_ending))
+            else:
+                start = doc.line_start(row)
+                doc.replace(start, start, text)
+            self.cursor = self._normal_position(self._first_nonblank(row))
+        elif "\n" in source.text:
+            start = self._insert_at_cell(rect.first, rect.left, source.text * count, pad=True)
+            self.cursor = self._normal_position(start)
+        else:
+            for row in range(rect.first, rect.last + 1):
+                self._insert_at_cell(row, rect.left, source.text * count, pad=False)
+            self.cursor = self._at_display_column(rect.first, rect.left)
+
+    def _visual_edit(self, command):
+        if self.mode == "visual-block":
+            self._block_edit(command)
+            return
+        doc = self.document
+        start, end, first_row, last_row = self._visual_bounds()
+        linewise = self.mode == "visual-line"
+        active_row, active_column = doc.coordinates(self.cursor)
+        desired_column = self.goal_column
+        if desired_column is None:
+            desired_column = self._display_column(active_row, active_column)
+        removed = doc.rope.slice(start, end)
+        final_line = last_row == doc.line_count - 1
+        if linewise and final_line:
+            removed += doc.line_ending
+        previous = self.register
+        self._visual_exit(None)
+        edit = command.text
+        if edit not in {"put_keep_register", "delete_keep_register"} and (removed or edit == "yank"):
+            self.register = Register(removed, linewise)
+        if edit == "delete_keep_register":
+            edit = "delete"
+        self.goal_column = None
+        if edit == "yank":
+            # A backward linewise yank leaves the cursor on its upper endpoint.
+            if not linewise or active_row != first_row or first_row == last_row:
+                self.cursor = self._normal_position(start)
+            return
+        if edit in {"put", "put_keep_register"}:
+            self._visual_paste(start, end, linewise, final_line, previous, command.count)
+            return
+        if edit == "change" and linewise:
+            # Undo returns to the last original line; redo uses that row in the changed document.
+            doc.begin(doc.line_start(last_row))
+            end = doc.line_end(last_row)
+        else:
+            doc.begin(start)
+        if linewise and edit == "delete" and final_line and first_row:
+            start = doc.line_end(first_row - 1)
+        self._replace_operator(start, end, edit)
+        if edit == "change" and linewise:
+            self.insert_redo_row = last_row
+        if edit == "delete":
+            if linewise:
+                row = min(first_row, doc.line_count - 1)
+                self.cursor = self._at_display_column(row, desired_column)
+                doc.commit(doc.line_start(row))
+            else:
+                doc.commit(self.cursor)
+
+    def _visual_paste(self, start, end, linewise, final_line, source, count):
+        doc = self.document
+        if source.block_width:
+            if linewise:
+                source = Register(source.text + doc.line_ending, linewise=True)
+            else:
+                row, column = doc.coordinates(start)
+                cell = self._display_column(row, column)
+                doc.begin(start)
+                doc.replace(start, end, "")
+                self.cursor = self._put_block(source, row, cell, count)
+                doc.commit(self.cursor)
+                return
+        ending = doc.line_ending
+        text = (source.text or "") * count
+        cursor = start
+        original_start = start
+        if linewise:
+            if text and not source.linewise:
+                text += ending
+            if final_line:
+                if not text and start:
+                    start = doc.line_end(doc.coordinates(start)[0] - 1)
+                text = text.removesuffix(ending)
+        elif source.linewise:
+            text = ending + text
+            cursor += len(ending)
+        elif text and "\n" not in text:
+            cursor += len(text) - 1
+        doc.begin(original_start)
+        doc.replace(start, end, text)
+        if (linewise or source.linewise) and text:
+            cursor = self._first_nonblank(doc.coordinates(min(cursor, len(doc.rope)))[0])
+        self.cursor = self._normal_position(min(cursor, len(doc.rope)))
+        doc.commit(self.cursor)
+
+    def _operator(self, command):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        motion = command.motion
+        if motion in WORD_OBJECTS:
+            bounds = self._word_object(command, self.cursor)
+            if bounds is not None:
+                self._apply_operator(*bounds, command)
+            return
+        if motion == "line":
+            self._line_operation(row, min(row + command.count - 1, doc.line_count - 1), command.name)
+            return
+        target = self._motion_target(command, operator=True)
+        if target is None:
+            return
+        target_row, target_column = doc.coordinates(target)
+        if motion in {"j", "k", "G", "gg"}:
+            if target_row != row or motion in {"G", "gg"}:
+                self._line_operation(min(row, target_row), max(row, target_row), command.name)
+            return
+        if motion in {"w", "W"}:
+            line = doc.line(row)
+            if command.name == "change" and line[column:] and not line[column].isspace():
+                end_motion = "E" if motion.isupper() else "e"
+                target = self._word(end_motion, command.count, include_current=True)
+                end_row, end_column = doc.coordinates(target)
+                target = self._horizontal(end_row, end_column, 1, insert=True)
+            elif target_row > row and target_column == 0:
+                if column <= len(line) - len(line.lstrip(" \t")):
+                    self._line_operation(row, target_row - 1, command.name, first_nonblank=True)
+                    return
+                target = doc.line_end(target_row - 1)
+        find = self._find_arguments(command) if motion in FIND_MOTIONS else None
+        if motion in {"e", "E"} or (find is not None and find[0].islower()):
+            target = self._horizontal(target_row, target_column, 1, insert=True)
+        start, end = sorted((self.cursor, target))
+        self._apply_operator(start, end, command)
+
+    def _apply_operator(self, start, end, command):
+        doc = self.document
+        if start == end:
+            if command.name == "change" and command.motion in {"$", "w", "W", *FIND_MOTIONS}:
+                if command.motion == "$":
+                    self.register = Register("")
+                self._replace_operator(start, end, command.name)
+            return
+        if command.name != "yank" and command.motion in WORD_OBJECTS:
+            doc.begin(start)
+        if command.name == "delete":
+            first_row, first_column = doc.coordinates(start)
+            last_row, last_column = doc.coordinates(end)
+            first_line = doc.line(first_row)
+            indent = len(first_line) - len(first_line.lstrip(" \t"))
+            # Vim promotes a characterwise delete spanning complete lines.
+            if first_row < last_row and first_column <= indent:
+                if last_column == 0 and command.motion in WORD_OBJECTS:
+                    self._line_operation(first_row, last_row - 1, command.name, first_nonblank=True)
+                    return
+                if end == doc.line_end(last_row):
+                    self._line_operation(first_row, last_row, command.name)
+                    return
+        self.register = Register(doc.rope.slice(start, end))
+        if command.name != "yank":
+            self._replace_operator(start, end, command.name)
+            if command.name == "delete":
+                doc.commit(self.cursor)
+        elif start < self.cursor:
+            self.cursor = start
+
+    def _delete(self, command):
+        self._operator(command)
+
+    def _change(self, command):
+        self._operator(command)
+
+    def _yank(self, command):
+        self._operator(command)
+
+    def _replace_operator(self, start, end, name):
+        doc = self.document
+        doc.begin(self.cursor)
+        doc.replace(start, end, "")
+        self.cursor = start
+        if name == "change":
+            self.insert_start, self.insert_count = start, 1
+            self.insert_linewise = False
+            self.insert_redo_row = None
+            self.mode = "insert"
+        else:
+            self.cursor = self._normal_position(start)
+
+    def _delete_char(self, command):
+        row, column = self.document.coordinates(self.cursor)
+        end = self._horizontal(row, column, command.count, insert=True)
+        if end > self.cursor:
+            self.register = Register(self.document.rope.slice(self.cursor, end))
+            self._replace_operator(self.cursor, end, "delete")
+            self.document.commit(self.cursor)
+        elif self.playback is not None:
+            self._stop_playback("No character to delete")
+
+    def _paste(self, count, before):
+        doc = self.document
+        if not self.register.text:
+            return
+        row, column = doc.coordinates(self.cursor)
+        if self.register.block_width:
+            line = doc.line(row)
+            left, right = cell_bounds(line, column, self.tab_width)
+            target = left if before or column == len(line) else right
+            doc.begin(self.cursor)
+            self.cursor = self._put_block(self.register, row, target, count)
+            doc.commit(self.cursor)
+            return
+        text = self.register.text * count
+        if self.register.linewise:
+            if before:
+                start = cursor = doc.line_start(row)
+            elif row + 1 < doc.line_count:
+                start = cursor = doc.line_start(row + 1)
+            else:
+                start = doc.line_end(row)
+                cursor = start + len(doc.line_ending)
+                text = doc.line_ending + text.removesuffix(doc.line_ending)
+        else:
+            start = self.cursor if before else self._horizontal(row, column, 1, insert=True)
+            cursor = start if "\n" in text else start + len(text) - 1
+        doc.begin(self.cursor)
+        doc.replace(start, start, text)
+        if self.register.linewise:
+            line = doc.line(doc.coordinates(cursor)[0])
+            cursor += len(line) - len(line.lstrip(" \t"))
+        self.cursor = self._normal_position(cursor)
+        doc.commit(self.cursor)
+
+    def _put(self, command):
+        self._paste(command.count, False)
+
+    def _put_before(self, command):
+        self._paste(command.count, True)
+
+    def _undo(self, command):
+        for _ in range(command.count):
+            cursor = self.document.undo()
+            if cursor is None:
+                break
+            self.cursor = self._normal_position(cursor)
+
+    def _redo(self, command):
+        for _ in range(command.count):
+            cursor = self.document.redo()
+            if cursor is None:
+                break
+            self.cursor = self._normal_position(cursor)
+
+    def _view_selection(self, top, end):
+        if self.visual_anchor is None:
+            return None
+        doc = self.document
+        if self.mode == "visual-block":
+            rect = self._block_rectangle()
+            return {
+                "anchor": list(doc.coordinates(self.visual_anchor)),
+                "linewise": False,
+                "blockwise": True,
+                "spans": [[rect.left, rect.right] if rect.first <= row <= rect.last else None
+                          for row in range(top, end)],
+            }
+        start, stop, first, last = self._visual_bounds()
+        linewise = self.mode == "visual-line"
+        spans = []
+        for row in range(top, end):
+            if not first <= row <= last:
+                spans.append(None)
+                continue
+            line_start = doc.line_start(row)
+            width = len(doc.line(row))
+            begin = 0 if linewise else max(start - line_start, 0)
+            finish = width + 1 if linewise else min(stop - line_start, width + 1)
+            spans.append([begin, max(begin + 1, finish)])
+        return {
+            "anchor": list(doc.coordinates(self.visual_anchor)),
+            "linewise": linewise,
+            "spans": spans,
+        }
+
+    def view(self, top, height):
+        end = min(top + height, self.document.line_count)
+        row, column = self.document.coordinates(self.cursor)
+        return {
+            "lines": [self.document.line(index) for index in range(top, end)],
+            "line_count": self.document.line_count,
+            "cursor": [row, column],
+            "extra_cursors": self._view_cursors(top, end),
+            "cursor_count": len(self.extra_cursors),
+            "follow": self.follow_cursors,
+            "selection": self._view_selection(top, end),
+            "mode": self.mode,
+            "recording": self.recording_register,
+            "dirty": self.document.dirty,
+            "path": str(self.document.path) if self.document.path is not None else "",
+            "status": self.status,
+            "prompt": self.prompt + self.prompt_text if self.prompt else "",
+            "closed": self.closed,
+            "tab_width": self.tab_width,
+            "language": self.language,
+            "highlights": self.highlighting.visible(self.document, top, end) if self.highlighting else [],
+            "diagnostics": len(self.services.diagnostics) if self.services else 0,
+            "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
+        }
+
+    def _view_cursors(self, top, end):
+        positions = (self.document.coordinates(caret.position.offset) for caret in self.extra_cursors)
+        return [[row, column] for row, column in sorted(positions) if top <= row < end]

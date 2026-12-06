@@ -1,0 +1,2059 @@
+{
+  "vimlet-0.2.1:002": {
+    "text": "hello hello three",
+    "cursor": 10,
+    "mode": "n",
+    "register": "two",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:003": {
+    "cursor": 0,
+    "register": "three four five ",
+    "register_type": "v",
+    "text": "six seven eight",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:004": {
+    "register": " world",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 4,
+    "text": "hello"
+  },
+  "vimlet-0.2.1:005": {
+    "text": "helloworld",
+    "register": " ",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 5
+  },
+  "vimlet-0.2.1:008": {
+    "cursor": 1,
+    "text": "a👩‍💻r",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:009": {
+    "cursor": 0,
+    "register": "aहि",
+    "register_type": "v",
+    "mode": "n",
+    "text": "r"
+  },
+  "vimlet-0.2.1:011": {
+    "text": "seven",
+    "register": "one two three four five six ",
+    "mode": "n",
+    "cursor": 0,
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:013": {
+    "mode": "n",
+    "cursor": 4,
+    "register": "three\n",
+    "register_type": "V",
+    "text": "one\ntwo"
+  },
+  "vimlet-0.2.1:014": {
+    "cursor": 4,
+    "text": "HELLO\ntwo",
+    "mode": "n",
+    "register": "one\n",
+    "register_type": "V"
+  },
+  "vimlet-0.2.1:016": {
+    "register_type": "v",
+    "cursor": 0,
+    "text": "two three",
+    "mode": "n",
+    "register": "one "
+  },
+  "vimlet-0.2.1:017": {
+    "register": "one\ntwo\n",
+    "register_type": "V",
+    "cursor": 0,
+    "mode": "n",
+    "text": "three"
+  },
+  "vimlet-0.2.1:020": {
+    "mode": "n",
+    "text": "xxabc def ghi",
+    "register": "",
+    "register_type": "",
+    "cursor": 2
+  },
+  "vimlet-0.2.1:021": {
+    "mode": "n",
+    "cursor": 0,
+    "text": "xhello",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:022": {
+    "mode": "n",
+    "cursor": 0,
+    "text": "xxxxxxxhello",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:023": {
+    "cursor": 0,
+    "register_type": "v",
+    "text": "irst\necond",
+    "mode": "n",
+    "register": "f"
+  },
+  "vimlet-0.2.1:024": {
+    "mode": "n",
+    "register_type": "",
+    "text": "abc\ndef\nghi",
+    "cursor": 8,
+    "register": ""
+  },
+  "vimlet-0.2.1:025": {
+    "cursor": 0,
+    "mode": "n",
+    "text": " def ghi",
+    "register": "c",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:026": {
+    "register": "d",
+    "register_type": "v",
+    "cursor": 0,
+    "mode": "n",
+    "text": "ef"
+  },
+  "vimlet-0.2.1:030": {
+    "register_type": "",
+    "text": "Xone two",
+    "mode": "i",
+    "cursor": 1,
+    "register": ""
+  },
+  "vimlet-0.2.1:032": {
+    "register_type": "",
+    "cursor": 0,
+    "text": "one two",
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:033": {
+    "cursor": 2,
+    "register": "",
+    "register_type": "",
+    "text": "xxxabc",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:034": {
+    "text": "abc dabcef",
+    "cursor": 7,
+    "mode": "n",
+    "register": "abc",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:038": {
+    "mode": "n",
+    "cursor": 1,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:039": {
+    "cursor": 5,
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:040": {
+    "cursor": 10,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:041": {
+    "mode": "n",
+    "cursor": 3,
+    "register_type": "",
+    "register": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:042": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 7,
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:043": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "register_type": "",
+    "register": "",
+    "cursor": 11
+  },
+  "vimlet-0.2.1:044": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 12,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:045": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 15,
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:046": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 17,
+    "mode": "n",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:047": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 2,
+    "register_type": "",
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:048": {
+    "cursor": 6,
+    "register_type": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": ""
+  },
+  "vimlet-0.2.1:049": {
+    "cursor": 0,
+    "register_type": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": ""
+  },
+  "vimlet-0.2.1:050": {
+    "register": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register_type": "",
+    "cursor": 6
+  },
+  "vimlet-0.2.1:052": {
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 15
+  },
+  "vimlet-0.2.1:053": {
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:054": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 2,
+    "register_type": "",
+    "register": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:056": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 4,
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:058": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 14,
+    "mode": "n",
+    "register_type": "",
+    "register": ""
+  },
+  "vimlet-0.2.1:062": {
+    "register": "",
+    "register_type": "",
+    "cursor": 6,
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:063": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 10
+  },
+  "vimlet-0.2.1:064": {
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 17
+  },
+  "vimlet-0.2.1:065": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:066": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 2,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:067": {
+    "cursor": 6,
+    "register_type": "",
+    "register": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:068": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 4,
+    "mode": "n",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:069": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 8
+  },
+  "vimlet-0.2.1:070": {
+    "cursor": 15,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:074": {
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "cursor": 8,
+    "register_type": ""
+  },
+  "vimlet-0.2.1:075": {
+    "mode": "n",
+    "register_type": "",
+    "cursor": 8,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": ""
+  },
+  "vimlet-0.2.1:076": {
+    "register": "",
+    "register_type": "",
+    "cursor": 15,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:077": {
+    "cursor": 0,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:078": {
+    "cursor": 0,
+    "register_type": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": ""
+  },
+  "vimlet-0.2.1:079": {
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "cursor": 10
+  },
+  "vimlet-0.2.1:080": {
+    "cursor": 2,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:081": {
+    "cursor": 2,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:082": {
+    "register": "",
+    "register_type": "",
+    "cursor": 10,
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:083": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 2,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:084": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 6,
+    "register_type": "",
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:087": {
+    "cursor": 31,
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register_type": "",
+    "register": ""
+  },
+  "vimlet-0.2.1:088": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 29
+  },
+  "vimlet-0.2.1:105": {
+    "register": "",
+    "register_type": "",
+    "cursor": 15,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:106": {
+    "register_type": "",
+    "cursor": 17,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:107": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 14
+  },
+  "vimlet-0.2.1:108": {
+    "mode": "n",
+    "cursor": 15,
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:109": {
+    "cursor": 21,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:110": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 0,
+    "register": ""
+  },
+  "vimlet-0.2.1:112": {
+    "register": "",
+    "register_type": "",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 2,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:116": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 17,
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:117": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 17,
+    "text": "  one two\nthree.\n\nfour five!\nsix"
+  },
+  "vimlet-0.2.1:118": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": "",
+    "cursor": 18,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:119": {
+    "register_type": "",
+    "cursor": 15,
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:120": {
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "cursor": 15,
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:121": {
+    "cursor": 17,
+    "mode": "n",
+    "text": "  one two\nthree.\n\nfour five!\nsix",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:123": {
+    "cursor": 0,
+    "text": "two)\nthree four\nfive six",
+    "mode": "n",
+    "register": "  one (",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:124": {
+    "register_type": "v",
+    "cursor": 2,
+    "mode": "n",
+    "text": "  two)\nthree four\nfive six",
+    "register": "one ("
+  },
+  "vimlet-0.2.1:125": {
+    "cursor": 0,
+    "text": "",
+    "mode": "n",
+    "register": "  one (two)\nthree four\nfive six\n",
+    "register_type": "V"
+  },
+  "vimlet-0.2.1:126": {
+    "text": "three four\nfive six",
+    "register": "  one (two)\n",
+    "register_type": "V",
+    "cursor": 7,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:127": {
+    "cursor": 0,
+    "mode": "n",
+    "text": "",
+    "register": "  one (two)\nthree four\nfive six\n",
+    "register_type": "V"
+  },
+  "vimlet-0.2.1:128": {
+    "text": "  one (two)\nthree four\nfive six",
+    "cursor": 7,
+    "register_type": "",
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:132": {
+    "text": "  one ()\nthree four\nfive six",
+    "mode": "n",
+    "register": "two",
+    "cursor": 7,
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:133": {
+    "text": "  one (\nthree four\nfive six",
+    "register_type": "v",
+    "mode": "n",
+    "register": "two)",
+    "cursor": 6
+  },
+  "vimlet-0.2.1:137": {
+    "register": "two",
+    "register_type": "v",
+    "cursor": 7,
+    "text": "  one (X)\nthree four\nfive six",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:138": {
+    "register": "two)",
+    "register_type": "v",
+    "mode": "n",
+    "text": "  one (X\nthree four\nfive six",
+    "cursor": 7
+  },
+  "vimlet-0.2.1:139": {
+    "register": "two)",
+    "register_type": "v",
+    "text": "  one (Z\nthree four\nfive six",
+    "mode": "n",
+    "cursor": 7
+  },
+  "vimlet-0.2.1:140": {
+    "register": "two",
+    "register_type": "v",
+    "cursor": 7,
+    "text": "  one ()\nthree four\nfive six",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:141": {
+    "register": "two)",
+    "register_type": "v",
+    "cursor": 6,
+    "text": "  one (\nthree four\nfive six",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:142": {
+    "register": "two)\nthree",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 7,
+    "text": "  one ( four\nfive six"
+  },
+  "vimlet-0.2.1:143": {
+    "cursor": 6,
+    "mode": "n",
+    "text": "  one (\nthree four\nfive six",
+    "register": "two)",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:144": {
+    "cursor": 7,
+    "text": "  one ()\nthree four\nfive six",
+    "register": "two",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:145": {
+    "text": "  one four\nfive six",
+    "mode": "n",
+    "cursor": 6,
+    "register": "(two)\nthree ",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:149": {
+    "register": "t",
+    "register_type": "v",
+    "cursor": 7,
+    "mode": "n",
+    "text": "  one (wo)\nthree four\nfive six"
+  },
+  "vimlet-0.2.1:160": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 7,
+    "text": "  one (two)\nthree four\nfive six"
+  },
+  "vimlet-0.2.1:161": {
+    "cursor": 7,
+    "mode": "n",
+    "register_type": "",
+    "register": "",
+    "text": "  one (two)\nthree four\nfive six"
+  },
+  "vimlet-0.2.1:162": {
+    "register": "e",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 2,
+    "text": "n two three"
+  },
+  "vimlet-0.2.1:163": {
+    "text": "aaaone two three",
+    "mode": "n",
+    "register_type": "",
+    "register": "",
+    "cursor": 2
+  },
+  "vimlet-0.2.1:165": {
+    "text": "c f ghi",
+    "mode": "n",
+    "cursor": 2,
+    "register_type": "v",
+    "register": "de"
+  },
+  "vimlet-0.2.1:166": {
+    "text": "Xc Xf ghi",
+    "register": "de",
+    "register_type": "v",
+    "cursor": 3,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:167": {
+    "cursor": 0,
+    "text": "ghi",
+    "register": "def\n",
+    "register_type": "V",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:168": {
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "mode": "n",
+    "text": "XXcdef\nXXijkl"
+  },
+  "vimlet-0.2.1:169": {
+    "register": "ab\ngh",
+    "register_type": "\u00162",
+    "text": "Xcdef\nXijkl",
+    "mode": "n",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:170": {
+    "register_type": "",
+    "text": "Xabcdef\nXghijkl",
+    "mode": "n",
+    "cursor": 0,
+    "register": ""
+  },
+  "vimlet-0.2.1:171": {
+    "mode": "n",
+    "cursor": 0,
+    "register": "",
+    "register_type": "",
+    "text": "abXcdef\nghXijkl"
+  },
+  "vimlet-0.2.1:173": {
+    "mode": "n",
+    "register_type": "V",
+    "cursor": 8,
+    "register": "ghi\n",
+    "text": "abc\ndef\nghi\nghi"
+  },
+  "vimlet-0.2.1:176": {
+    "cursor": 0,
+    "text": "X\nabc\ndef",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:177": {
+    "text": "abc\nX\nX\nX",
+    "cursor": 8,
+    "mode": "n",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:178": {
+    "register": "",
+    "cursor": 2,
+    "mode": "n",
+    "text": "a:b:c:d",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:179": {
+    "register": "",
+    "register_type": "",
+    "cursor": 4,
+    "text": "a:b:c:d",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:180": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "cursor": 1,
+    "text": "a:b:c:d"
+  },
+  "vimlet-0.2.1:185": {
+    "cursor": 0,
+    "register": "a",
+    "register_type": "v",
+    "text": "bc",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:186": {
+    "text": "Xabc",
+    "mode": "n",
+    "cursor": 0,
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:190": {
+    "mode": "n",
+    "cursor": 1,
+    "register_type": "",
+    "text": "a👩‍💻z",
+    "register": ""
+  },
+  "vimlet-0.2.1:192": {
+    "mode": "n",
+    "register": " ",
+    "register_type": "v",
+    "cursor": 2,
+    "text": "acdef"
+  },
+  "vimlet-0.2.1:193": {
+    "register": "b",
+    "register_type": "v",
+    "cursor": 0,
+    "text": "c def",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:194": {
+    "cursor": 2,
+    "mode": "n",
+    "register": "c",
+    "register_type": "v",
+    "text": "bdefgh"
+  },
+  "vimlet-0.2.1:195": {
+    "register": "",
+    "register_type": "",
+    "cursor": 3,
+    "mode": "n",
+    "text": "XXXXXabcdef"
+  },
+  "vimlet-0.2.1:197": {
+    "register": "de",
+    "register_type": "v",
+    "text": "XYc XYf ghi",
+    "mode": "n",
+    "cursor": 5
+  },
+  "vimlet-0.2.1:198": {
+    "cursor": 2,
+    "register": "de",
+    "register_type": "v",
+    "mode": "n",
+    "text": "c f ghi"
+  },
+  "vimlet-0.2.1:199": {
+    "cursor": 0,
+    "register_type": "V",
+    "mode": "n",
+    "text": "",
+    "register": "ghi\njkl\n"
+  },
+  "vimlet-0.2.1:200": {
+    "cursor": 2,
+    "mode": "n",
+    "register_type": "V",
+    "text": "X\nX",
+    "register": "ghi\njkl\n"
+  },
+  "vimlet-0.2.1:201": {
+    "cursor": 6,
+    "text": "abc dabef",
+    "register": "ab",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:202": {
+    "register": "ab",
+    "register_type": "v",
+    "cursor": 0,
+    "text": "c def",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:204": {
+    "mode": "n",
+    "text": "a\tb\n012345678901\nxxx",
+    "register": "",
+    "cursor": 12,
+    "register_type": ""
+  },
+  "vimlet-0.2.1:205": {
+    "text": "ab界d\n0123456789",
+    "cursor": 11,
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:206": {
+    "register": "",
+    "register_type": "",
+    "text": "abcdef\nx\n12345678",
+    "mode": "n",
+    "cursor": 13
+  },
+  "vimlet-0.2.1:207": {
+    "register": "",
+    "register_type": "",
+    "mode": "n",
+    "text": "abc\ndefgh\nx",
+    "cursor": 8
+  },
+  "vimlet-0.2.1:208": {
+    "text": "abc",
+    "register": "def\nghi\n",
+    "register_type": "V",
+    "mode": "n",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:209": {
+    "mode": "n",
+    "cursor": 0,
+    "register": "abc\ndef\n",
+    "register_type": "V",
+    "text": ""
+  },
+  "vimlet-0.2.1:210": {
+    "text": "",
+    "mode": "n",
+    "register": "abc\ndef\n",
+    "register_type": "V",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:212": {
+    "register": "foo.",
+    "register_type": "v",
+    "cursor": 0,
+    "text": "bar baz",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:213": {
+    "text": "\n  two",
+    "cursor": 0,
+    "register": "one ",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:218": {
+    "cursor": 4,
+    "text": "X\nX\nX\nabc",
+    "mode": "n",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:221": {
+    "register": "",
+    "register_type": "",
+    "cursor": 14,
+    "text": "one👩‍💻two",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:222": {
+    "text": "a!👩‍💻z",
+    "register": "",
+    "register_type": "",
+    "cursor": 2,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:223": {
+    "register": "!",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 1,
+    "text": "a👩‍💻z"
+  },
+  "vimlet-0.2.1:224": {
+    "cursor": 1,
+    "text": "aabbc\nddeef\nghi",
+    "register": "ab\nde",
+    "register_type": "\u00162",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:225": {
+    "text": "ababc\ndedef\nghi",
+    "cursor": 0,
+    "register": "ab\nde",
+    "register_type": "\u00162",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:226": {
+    "text": "abc\ndef\nghiab\n   de",
+    "mode": "n",
+    "register": "ab\nde",
+    "register_type": "\u00162",
+    "cursor": 11
+  },
+  "vimlet-0.2.1:227": {
+    "text": "c\n\ni",
+    "register": "f\ngh",
+    "register_type": "\u00162",
+    "mode": "n",
+    "cursor": 2
+  },
+  "vimlet-0.2.1:230": {
+    "text": "aXbabc Xdef",
+    "mode": "n",
+    "cursor": 7,
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:231": {
+    "cursor": 4,
+    "register": "",
+    "register_type": "",
+    "text": "abXcY",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:236": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 13,
+    "text": "你好世界 abc"
+  },
+  "vimlet-0.2.1:237": {
+    "register": "",
+    "register_type": "",
+    "text": "αβγδε abc",
+    "mode": "n",
+    "cursor": 11
+  },
+  "vimlet-0.2.1:238": {
+    "register": "",
+    "register_type": "",
+    "cursor": 15,
+    "text": "👩‍💻🤖z",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:240": {
+    "register": "one ",
+    "register_type": "v",
+    "cursor": 0,
+    "mode": "n",
+    "text": "one two"
+  },
+  "vimlet-0.2.1:242": {
+    "register": "a",
+    "register_type": "v",
+    "text": "bc def",
+    "cursor": 0,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:243": {
+    "cursor": 0,
+    "register_type": "v",
+    "text": "bc",
+    "mode": "n",
+    "register": "a"
+  },
+  "vimlet-0.2.1:244": {
+    "text": "abc\n\ndef",
+    "cursor": 4,
+    "register_type": "",
+    "register": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:245": {
+    "cursor": 0,
+    "text": "X γ δ",
+    "register": "α β",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:246": {
+    "cursor": 4,
+    "mode": "n",
+    "register": "\n",
+    "register_type": "V",
+    "text": "    next line"
+  },
+  "vimlet-0.2.1:247": {
+    "register": "\n",
+    "register_type": "V",
+    "text": "X\n    next line",
+    "cursor": 0,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:248": {
+    "cursor": 5,
+    "register_type": "v",
+    "text": "alpha \nnext line",
+    "mode": "n",
+    "register": "beta\n"
+  },
+  "vimlet-0.2.1:249": {
+    "cursor": 1,
+    "register": "foo.bar\n\n",
+    "register_type": "V",
+    "text": " baz qux",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:250": {
+    "mode": "n",
+    "cursor": 6,
+    "register_type": "v",
+    "text": "alpha beta\n\nnext line",
+    "register": "beta\n"
+  },
+  "vimlet-0.2.1:251": {
+    "register": "foo.bar",
+    "register_type": "v",
+    "mode": "n",
+    "text": "\n\n baz qux",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:252": {
+    "text": "a \n baz qux",
+    "cursor": 1,
+    "mode": "n",
+    "register": "foo.bar\n",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:253": {
+    "cursor": 1,
+    "register": "foobar\n\n",
+    "register_type": "V",
+    "text": " baz qux",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:254": {
+    "mode": "n",
+    "cursor": 4,
+    "register": "\n",
+    "register_type": "V",
+    "text": "    next line"
+  },
+  "vimlet-0.2.1:255": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "text": "X"
+  },
+  "vimlet-0.2.1:256": {
+    "register": "   ",
+    "register_type": "v",
+    "cursor": 0,
+    "text": "Xfoo",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:257": {
+    "text": "aX ef",
+    "register": "b c",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 1
+  },
+  "vimlet-0.2.1:259": {
+    "register_type": "\u00162",
+    "mode": "n",
+    "text": "cdefg\nCDEFG\n12567\nzyvut",
+    "cursor": 14,
+    "register": "34\nxw"
+  },
+  "vimlet-0.2.1:260": {
+    "text": "abefg\nABEFG\n34567\nxwvut",
+    "cursor": 12,
+    "register_type": "\u00162",
+    "register": "12\nzy",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:263": {
+    "cursor": 10,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "pqra\npqrb\npqrc\npqrd"
+  },
+  "vimlet-0.2.1:264": {
+    "cursor": 0,
+    "text": "apqr\nbpqr\nc\nd",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:265": {
+    "mode": "n",
+    "cursor": 1,
+    "text": "aXb\ncX\ndXef",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:266": {
+    "cursor": 1,
+    "register": "",
+    "register_type": "",
+    "text": "abX\nc X\ndeXf",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:271": {
+    "text": "abc\ndef\nai\njkl\nmno",
+    "cursor": 8,
+    "mode": "n",
+    "register": "gh",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:272": {
+    "register_type": "V",
+    "text": "abc\ndef\na\njkl\nmno",
+    "mode": "n",
+    "register": "ghi\n",
+    "cursor": 8
+  },
+  "vimlet-0.2.1:273": {
+    "cursor": 8,
+    "text": "abc\ndef\nai\nal\nmno",
+    "mode": "n",
+    "register": "gh\njk",
+    "register_type": "\u00162"
+  },
+  "vimlet-0.2.1:274": {
+    "cursor": 9,
+    "mode": "n",
+    "text": "abc\ndef\n\nabc\ni\njkl\nmno",
+    "register": "gh",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:275": {
+    "mode": "n",
+    "text": "abc\ndef\nabc\njkl\nmno",
+    "cursor": 8,
+    "register": "ghi\n",
+    "register_type": "V"
+  },
+  "vimlet-0.2.1:276": {
+    "register": "gh\njk",
+    "register_type": "\u00162",
+    "cursor": 12,
+    "text": "abc\ndef\ni\nl\nabc\nmno",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:277": {
+    "cursor": 8,
+    "register_type": "v",
+    "mode": "n",
+    "text": "abc\ndef\nabi\ndejkl\nmno",
+    "register": "gh"
+  },
+  "vimlet-0.2.1:278": {
+    "cursor": 8,
+    "text": "abc\ndef\nab\nde\njkl\nmno",
+    "mode": "n",
+    "register": "ghi\n",
+    "register_type": "V"
+  },
+  "vimlet-0.2.1:279": {
+    "mode": "n",
+    "cursor": 8,
+    "register": "gh\njk",
+    "register_type": "\u00162",
+    "text": "abc\ndef\nabi\ndel\nmno"
+  },
+  "vimlet-0.2.1:280": {
+    "mode": "n",
+    "cursor": 4,
+    "register_type": "v",
+    "text": "abc af",
+    "register": "a"
+  },
+  "vimlet-0.2.1:282": {
+    "text": "alpha bbeta\neta\n\nnext line",
+    "register": "beta\n",
+    "register_type": "v",
+    "cursor": 7,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:283": {
+    "cursor": 8,
+    "mode": "n",
+    "register": "gh",
+    "register_type": "\u00162",
+    "text": "abc def\nabi jkl\nghmno pqr\nmnstu vwx\nyz"
+  },
+  "vimlet-0.2.1:284": {
+    "mode": "n",
+    "cursor": 16,
+    "text": "abc def\nghi jkl\nabo pqr\nu vwx\nyz",
+    "register": "mn\nst",
+    "register_type": "\u00162"
+  },
+  "vimlet-0.2.1:285": {
+    "mode": "n",
+    "cursor": 7,
+    "text": "abc af\ni jkl\nmno pqr\nstu vwx\nyz",
+    "register": "gh",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:286": {
+    "mode": "n",
+    "register": "mno pqr\n",
+    "cursor": 16,
+    "register_type": "V",
+    "text": "abc def\nabc def\nstu vwx\nyz"
+  },
+  "vimlet-0.2.1:287": {
+    "mode": "n",
+    "register": "yz",
+    "register_type": "\u00162",
+    "cursor": 32,
+    "text": "abc def\nghi jkl\nmno pqr\nstu vwx\nab\ngh\nmn"
+  },
+  "vimlet-0.2.1:288": {
+    "register_type": "V",
+    "text": "abc def\nghi jkl\nabc def\no pqr\nu vwx\nyz",
+    "mode": "n",
+    "cursor": 16,
+    "register": "abc def\n"
+  },
+  "vimlet-0.2.1:291": {
+    "register": "two\n\n",
+    "cursor": 4,
+    "text": "one\n",
+    "mode": "i",
+    "register_type": "V"
+  },
+  "vimlet-0.2.1:292": {
+    "mode": "n",
+    "register": "bc",
+    "register_type": "v",
+    "cursor": 1,
+    "text": "abcrdef"
+  },
+  "vimlet-0.2.1:293": {
+    "text": "abc",
+    "mode": "i",
+    "cursor": 2,
+    "register_type": "",
+    "register": ""
+  },
+  "vimlet-0.2.1:296": {
+    "text": "\nnext",
+    "cursor": 0,
+    "mode": "i",
+    "register": "",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:297": {
+    "cursor": 4,
+    "register": "bar",
+    "register_type": "v",
+    "mode": "i",
+    "text": "foo "
+  },
+  "vimlet-0.2.1:298": {
+    "mode": "v",
+    "cursor": 5,
+    "register_type": "",
+    "anchor": 0,
+    "text": "abcd\nefgh\nijkl",
+    "register": ""
+  },
+  "vimlet-0.2.1:299": {
+    "register": "",
+    "register_type": "",
+    "anchor": 11,
+    "cursor": 1,
+    "text": "abc\n  def\n\tghi\nlast",
+    "mode": "v"
+  },
+  "vimlet-0.2.1:300": {
+    "anchor": 1,
+    "cursor": 15,
+    "mode": "v",
+    "text": "abc\n  def\n\tghi\nlast",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:301": {
+    "register": "",
+    "register_type": "",
+    "anchor": 1,
+    "cursor": 6,
+    "mode": "v",
+    "text": "abc\n   \nlast"
+  },
+  "vimlet-0.2.1:302": {
+    "cursor": 4,
+    "register_type": "",
+    "anchor": 1,
+    "text": "abc\n\nlast",
+    "mode": "v",
+    "register": ""
+  },
+  "vimlet-0.2.1:303": {
+    "anchor": 1,
+    "mode": "v",
+    "text": "abc\n",
+    "cursor": 4,
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:304": {
+    "cursor": 7,
+    "register": "",
+    "register_type": "",
+    "anchor": 7,
+    "mode": "v",
+    "text": "abc\n  def"
+  },
+  "vimlet-0.2.1:305": {
+    "register_type": "",
+    "anchor": 5,
+    "cursor": 4,
+    "mode": "v",
+    "text": "  alpha\n    beta\n gamma",
+    "register": ""
+  },
+  "vimlet-0.2.1:306": {
+    "cursor": 7,
+    "register": "",
+    "register_type": "",
+    "anchor": 7,
+    "mode": "v",
+    "text": "abcdefgh\nx"
+  },
+  "vimlet-0.2.1:307": {
+    "cursor": 1,
+    "register": "bc\n  d",
+    "register_type": "v",
+    "mode": "n",
+    "text": "abc\n  def\nlast"
+  },
+  "vimlet-0.2.1:308": {
+    "register": "",
+    "register_type": "",
+    "anchor": 0,
+    "cursor": 5,
+    "text": "abcd\nefgh\nijkl",
+    "mode": "V"
+  },
+  "vimlet-0.2.1:309": {
+    "mode": "V",
+    "register_type": "",
+    "text": "abc\n  def\n\tghi\nlast",
+    "cursor": 1,
+    "anchor": 11,
+    "register": ""
+  },
+  "vimlet-0.2.1:310": {
+    "register": "",
+    "register_type": "",
+    "cursor": 15,
+    "anchor": 1,
+    "text": "abc\n  def\n\tghi\nlast",
+    "mode": "V"
+  },
+  "vimlet-0.2.1:311": {
+    "register_type": "",
+    "anchor": 1,
+    "cursor": 6,
+    "mode": "V",
+    "text": "abc\n   \nlast",
+    "register": ""
+  },
+  "vimlet-0.2.1:312": {
+    "mode": "V",
+    "cursor": 4,
+    "register": "",
+    "register_type": "",
+    "anchor": 1,
+    "text": "abc\n\nlast"
+  },
+  "vimlet-0.2.1:313": {
+    "anchor": 1,
+    "mode": "V",
+    "cursor": 4,
+    "text": "abc\n",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:314": {
+    "register_type": "",
+    "anchor": 7,
+    "cursor": 7,
+    "text": "abc\n  def",
+    "mode": "V",
+    "register": ""
+  },
+  "vimlet-0.2.1:315": {
+    "mode": "V",
+    "cursor": 4,
+    "register_type": "",
+    "anchor": 5,
+    "text": "  alpha\n    beta\n gamma",
+    "register": ""
+  },
+  "vimlet-0.2.1:316": {
+    "anchor": 7,
+    "text": "abcdefgh\nx",
+    "cursor": 7,
+    "mode": "V",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:317": {
+    "mode": "n",
+    "register_type": "V",
+    "cursor": 0,
+    "text": "abc\n  def\nlast",
+    "register": "abc\n  def\n"
+  },
+  "vimlet-0.2.1:318": {
+    "mode": "\u0016",
+    "register_type": "",
+    "anchor": 0,
+    "cursor": 5,
+    "register": "",
+    "text": "abcd\nefgh\nijkl"
+  },
+  "vimlet-0.2.1:319": {
+    "mode": "\u0016",
+    "register": "",
+    "register_type": "",
+    "anchor": 11,
+    "text": "abc\n  def\n\tghi\nlast",
+    "cursor": 1
+  },
+  "vimlet-0.2.1:320": {
+    "register_type": "",
+    "anchor": 1,
+    "text": "abc\n  def\n\tghi\nlast",
+    "mode": "\u0016",
+    "cursor": 15,
+    "register": ""
+  },
+  "vimlet-0.2.1:321": {
+    "anchor": 1,
+    "text": "abc\n   \nlast",
+    "register_type": "",
+    "mode": "\u0016",
+    "register": "",
+    "cursor": 6
+  },
+  "vimlet-0.2.1:322": {
+    "register": "",
+    "text": "abc\n\nlast",
+    "mode": "\u0016",
+    "register_type": "",
+    "anchor": 1,
+    "cursor": 4
+  },
+  "vimlet-0.2.1:323": {
+    "register": "",
+    "register_type": "",
+    "anchor": 1,
+    "text": "abc\n",
+    "mode": "\u0016",
+    "cursor": 4
+  },
+  "vimlet-0.2.1:324": {
+    "mode": "\u0016",
+    "cursor": 7,
+    "register": "",
+    "register_type": "",
+    "anchor": 7,
+    "text": "abc\n  def"
+  },
+  "vimlet-0.2.1:325": {
+    "register": "",
+    "register_type": "",
+    "cursor": 4,
+    "mode": "\u0016",
+    "anchor": 5,
+    "text": "  alpha\n    beta\n gamma"
+  },
+  "vimlet-0.2.1:326": {
+    "register": "",
+    "register_type": "",
+    "anchor": 7,
+    "cursor": 7,
+    "text": "abcdefgh\nx",
+    "mode": "\u0016"
+  },
+  "vimlet-0.2.1:327": {
+    "mode": "n",
+    "cursor": 1,
+    "text": "abc\n  def\nlast",
+    "register": "bc\n d",
+    "register_type": "\u00162"
+  },
+  "vimlet-0.2.1:328": {
+    "anchor": 1,
+    "text": "abcd\nefgh\nijkl",
+    "cursor": 5,
+    "register": "",
+    "register_type": "",
+    "mode": "\u0016"
+  },
+  "vimlet-0.2.1:329": {
+    "cursor": 0,
+    "register": "",
+    "register_type": "",
+    "mode": "\u0016",
+    "anchor": 6,
+    "text": "abcd\nefgh\nijkl"
+  },
+  "vimlet-0.2.1:330": {
+    "register": "",
+    "register_type": "",
+    "anchor": 5,
+    "mode": "\u0016",
+    "cursor": 1,
+    "text": "abcd\nefgh\nijkl"
+  },
+  "vimlet-0.2.1:331": {
+    "cursor": 6,
+    "register_type": "",
+    "anchor": 0,
+    "text": "abcd\nefgh\nijkl",
+    "mode": "\u0016",
+    "register": ""
+  },
+  "vimlet-0.2.1:332": {
+    "anchor": 1,
+    "register": "",
+    "register_type": "",
+    "cursor": 5,
+    "text": "abcd\nefgh\nijkl",
+    "mode": "\u0016"
+  },
+  "vimlet-0.2.1:333": {
+    "register_type": "",
+    "anchor": 0,
+    "mode": "\u0016",
+    "cursor": 6,
+    "text": "abcd\nefgh\nijkl",
+    "register": ""
+  },
+  "vimlet-0.2.1:334": {
+    "cursor": 0,
+    "text": "abcd\nefgh\nijkl",
+    "mode": "\u0016",
+    "register": "",
+    "register_type": "",
+    "anchor": 6
+  },
+  "vimlet-0.2.1:335": {
+    "cursor": 1,
+    "mode": "\u0016",
+    "anchor": 5,
+    "text": "abcd\nefgh\nijkl",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:336": {
+    "cursor": 0,
+    "text": "cd\ngh\nijkl",
+    "mode": "n",
+    "register": "ab\nef",
+    "register_type": "\u00162"
+  },
+  "vimlet-0.2.1:337": {
+    "cursor": 10,
+    "mode": "\u0016",
+    "text": "abcdefghi\n\tx",
+    "anchor": 7,
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:338": {
+    "cursor": 7,
+    "register": "",
+    "register_type": "",
+    "anchor": 10,
+    "text": "abcdefghi\n\tx",
+    "mode": "\u0016"
+  },
+  "vimlet-0.2.1:339": {
+    "anchor": 10,
+    "cursor": 7,
+    "mode": "\u0016",
+    "text": "abcdefghi\n\tx",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:340": {
+    "register": "",
+    "register_type": "",
+    "anchor": 4,
+    "cursor": 9,
+    "mode": "\u0016",
+    "text": "abcdef\nxy"
+  },
+  "vimlet-0.2.1:341": {
+    "cursor": 14,
+    "mode": "\u0016",
+    "anchor": 0,
+    "register": "",
+    "register_type": "",
+    "text": "abcdef\nxy\nmnopqr"
+  },
+  "vimlet-0.2.1:342": {
+    "cursor": 7,
+    "register_type": "",
+    "anchor": 4,
+    "register": "",
+    "mode": "\u0016",
+    "text": "abcdef\n\nmnopqr"
+  },
+  "vimlet-0.2.1:343": {
+    "cursor": 7,
+    "text": "abcdef\n界xyz",
+    "mode": "\u0016",
+    "register": "",
+    "register_type": "",
+    "anchor": 1
+  },
+  "vimlet-0.2.1:344": {
+    "cursor": 1,
+    "text": "abcdef\n界xyz",
+    "mode": "\u0016",
+    "register_type": "",
+    "anchor": 7,
+    "register": ""
+  },
+  "vimlet-0.2.1:345": {
+    "register_type": "",
+    "anchor": 3,
+    "cursor": 7,
+    "text": "éabc\nédef",
+    "mode": "\u0016",
+    "register": ""
+  },
+  "vimlet-0.2.1:346": {
+    "cursor": 0,
+    "text": "abcd\nefgh",
+    "anchor": 6,
+    "mode": "v",
+    "register": "",
+    "register_type": ""
+  },
+  "vimlet-0.2.1:347": {
+    "register": "",
+    "register_type": "",
+    "text": "abcd\nefgh",
+    "cursor": 0,
+    "mode": "V",
+    "anchor": 6
+  },
+  "vimlet-0.2.1:348": {
+    "register": "",
+    "register_type": "",
+    "anchor": 0,
+    "cursor": 8,
+    "mode": "v",
+    "text": "abcd\nef\n"
+  },
+  "vimlet-0.2.1:349": {
+    "anchor": 0,
+    "mode": "v",
+    "text": "abcd\nef\n",
+    "register": "",
+    "cursor": 8,
+    "register_type": ""
+  },
+  "vimlet-0.2.1:350": {
+    "anchor": 0,
+    "mode": "v",
+    "register_type": "",
+    "cursor": 5,
+    "text": "abcd\nef\n",
+    "register": ""
+  },
+  "vimlet-0.2.1:351": {
+    "register_type": "",
+    "mode": "V",
+    "anchor": 0,
+    "text": "abcd\nef\n",
+    "register": "",
+    "cursor": 8
+  },
+  "vimlet-0.2.1:352": {
+    "register_type": "",
+    "anchor": 0,
+    "cursor": 8,
+    "text": "abcd\nef\n",
+    "mode": "V",
+    "register": ""
+  },
+  "vimlet-0.2.1:353": {
+    "cursor": 5,
+    "mode": "V",
+    "register_type": "",
+    "text": "abcd\nef\n",
+    "anchor": 0,
+    "register": ""
+  },
+  "vimlet-0.2.1:354": {
+    "register_type": "",
+    "cursor": 8,
+    "mode": "\u0016",
+    "text": "abcd\nef\n",
+    "anchor": 0,
+    "register": ""
+  },
+  "vimlet-0.2.1:355": {
+    "register_type": "",
+    "mode": "\u0016",
+    "text": "abcd\nef\n",
+    "cursor": 8,
+    "anchor": 0,
+    "register": ""
+  },
+  "vimlet-0.2.1:356": {
+    "cursor": 5,
+    "mode": "\u0016",
+    "register_type": "",
+    "anchor": 0,
+    "text": "abcd\nef\n",
+    "register": ""
+  },
+  "vimlet-0.2.1:357": {
+    "text": "b\n456",
+    "cursor": 2,
+    "register": "123",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:358": {
+    "cursor": 1,
+    "mode": "n",
+    "text": "\nxyz",
+    "register": "界",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:359": {
+    "cursor": 2,
+    "register": "123",
+    "register_type": "v",
+    "mode": "n",
+    "text": "b\n456"
+  },
+  "vimlet-0.2.1:360": {
+    "text": "b\n3456",
+    "register": "12",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 2
+  },
+  "vimlet-0.2.1:361": {
+    "text": "\ny",
+    "register": "éx",
+    "mode": "n",
+    "cursor": 1,
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:362": {
+    "mode": "n",
+    "register": "12345678",
+    "cursor": 2,
+    "text": "b\n90",
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:363": {
+    "register_type": "v",
+    "cursor": 1,
+    "text": "\n",
+    "mode": "n",
+    "register": "\tx"
+  },
+  "vimlet-0.2.1:364": {
+    "register_type": "v",
+    "text": "b\n3456",
+    "mode": "n",
+    "register": "cd\n12",
+    "cursor": 2
+  },
+  "vimlet-0.2.1:365": {
+    "cursor": 2,
+    "text": "abQd\nq\nwxQz",
+    "mode": "n",
+    "register": "c\n \ny",
+    "register_type": "\u00161"
+  },
+  "vimlet-0.2.1:366": {
+    "mode": "n",
+    "register": "cd\n  \nyz",
+    "register_type": "\u00162",
+    "text": "abcd\nq\nwxyz",
+    "cursor": 2
+  },
+  "vimlet-0.2.1:367": {
+    "cursor": 1,
+    "register": "b\n \nl",
+    "register_type": "\u00161",
+    "text": "ac\n xy\nkm",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:368": {
+    "mode": "n",
+    "register": "b\n \nl",
+    "cursor": 1,
+    "register_type": "\u00161",
+    "text": "aQc\n Qxy\nkQm"
+  },
+  "vimlet-0.2.1:369": {
+    "cursor": 1,
+    "text": "a c\n  xy\nk m",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:370": {
+    "cursor": 1,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "a!bc\n !界xy\nk!lm"
+  },
+  "vimlet-0.2.1:371": {
+    "register_type": "",
+    "mode": "n",
+    "text": "a!bc\n !       xy\nk!lm",
+    "cursor": 0,
+    "register": ""
+  },
+  "vimlet-0.2.1:372": {
+    "cursor": 1,
+    "text": "a!bc\n !       xy\nk!lm",
+    "register": "",
+    "register_type": "",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:373": {
+    "cursor": 1,
+    "mode": "n",
+    "register": "b\n \nl",
+    "register_type": "\u00161",
+    "text": "ac\n       xy\nkm"
+  },
+  "vimlet-0.2.1:374": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "ab!c\n  !\nkl!m",
+    "cursor": 1
+  },
+  "vimlet-0.2.1:375": {
+    "register_type": "",
+    "text": "a!bc\n\nk!lm",
+    "cursor": 1,
+    "mode": "n",
+    "register": ""
+  },
+  "vimlet-0.2.1:376": {
+    "cursor": 1,
+    "register": "b\n \nl",
+    "register_type": "\u00161",
+    "text": "abc\n\nklm",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:377": {
+    "register": "界\n23\n界",
+    "register_type": "\u00162",
+    "cursor": 1,
+    "mode": "n",
+    "text": "a界b\n1234\nx界z"
+  },
+  "vimlet-0.2.1:378": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "xx\nxy\nxz",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:379": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "cursor": 0,
+    "text": "!界xy\nabc"
+  },
+  "vimlet-0.2.1:380": {
+    "register": " x\nbc",
+    "register_type": "\u00162",
+    "cursor": 1,
+    "text": " y\na",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:381": {
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "\tx!y\n123456781!23",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:382": {
+    "register": "b",
+    "register_type": "v",
+    "cursor": 1,
+    "text": "abc\n bxy\nkbm",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:383": {
+    "register_type": "\u00161",
+    "text": "a\n y\nk",
+    "cursor": 0,
+    "mode": "n",
+    "register": "c\nx\nm"
+  },
+  "vimlet-0.2.1:384": {
+    "register": "TODO",
+    "register_type": "v",
+    "text": "- [ ] one\nTODO two\nTODO three\nTODO four\nTODO five\nTODO six",
+    "cursor": 10,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:385": {
+    "register": "TODO",
+    "register_type": "v",
+    "text": "- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four\n- [ ] five\n- [ ] six",
+    "cursor": 10,
+    "mode": "n"
+  },
+  "vimlet-0.2.1:386": {
+    "cursor": 0,
+    "register_type": "v",
+    "mode": "n",
+    "text": "TODO one\nTODO two\nTODO three\nTODO four\nTODO five\nTODO six",
+    "register": "TODO"
+  },
+  "vimlet-0.2.1:387": {
+    "register_type": "v",
+    "text": "bcdef",
+    "cursor": 1,
+    "mode": "n",
+    "register": "e"
+  },
+  "vimlet-0.2.1:388": {
+    "text": "defghi",
+    "register": "e",
+    "register_type": "v",
+    "mode": "n",
+    "cursor": 0
+  },
+  "vimlet-0.2.1:389": {
+    "mode": "n",
+    "cursor": 0,
+    "register": "c",
+    "register_type": "v",
+    "text": "cdefghi"
+  },
+  "vimlet-0.2.1:390": {
+    "cursor": 0,
+    "register": "b",
+    "register_type": "v",
+    "mode": "n",
+    "text": "Xa"
+  },
+  "vimlet-0.2.1:391": {
+    "mode": "n",
+    "text": "bcdefghi",
+    "register": "b",
+    "cursor": 0,
+    "register_type": "v"
+  },
+  "vimlet-0.2.1:392": {
+    "cursor": 58,
+    "text": "- [ ] one\n- [ ] two\n- [ ] three\n- [ ] four\n- [ ] five\n- [ ] six",
+    "register": "TODO",
+    "register_type": "v",
+    "mode": "n"
+  },
+  "vimlet-0.2.1:393": {
+    "register": "b",
+    "register_type": "v",
+    "cursor": 1,
+    "mode": "n",
+    "text": "aXX"
+  }
+}
