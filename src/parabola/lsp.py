@@ -120,7 +120,7 @@ class LanguageServer:
         self.notify("initialized", {})
 
     def poll(self, uri, report):
-        while True:
+        while not self.process.stdin.closed:
             try:
                 message = self.inbox.get_nowait()
             except Empty:
@@ -227,6 +227,8 @@ class LanguageServices:
         self.editor.status = status
 
     def poll(self):
+        if self.editor.services is not self:
+            return
         document = self.editor.document
         if self.changed != document.change_count:
             self.text = document.text
@@ -264,6 +266,8 @@ class LanguageServices:
 
     def command(self, command):
         self.poll()
+        if self.editor.services is not self:
+            return
         if command == "servers":
             active = [server.name for server in self.servers]
             self.report(f"Servers: {', '.join(active) or 'none'}; unavailable: {', '.join(self.missing) or 'none'}")
@@ -326,6 +330,8 @@ class LanguageServices:
         revision = self.editor.document.change_count
 
         def complete_request(result):
+            if self.editor.services is not self:
+                return
             if revision != self.editor.document.change_count or self.editor.mode != "normal":
                 self.report("Document changed; run the language command again")
                 return

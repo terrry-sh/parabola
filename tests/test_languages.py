@@ -88,3 +88,29 @@ def test_external_server_override_reports_missing_server(tmp_path):
         assert editor.view(0, 1)["highlights"]
     finally:
         editor.close()
+
+
+def test_cross_file_definition_preserves_unsaved_source_buffer(tmp_path):
+    source = tmp_path / "example.py"
+    target = tmp_path / "helpers.py"
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "example"\nversion = "0.1.0"\n')
+    source.write_text("from helpers import finish\nfinish()\n")
+    target.write_text("def finish():\n    return 1\n")
+    editor = Editor(Document.open(source), enable_languages=True)
+    try:
+        for key in ["G", "A", " ", "#", "X", "<Esc>", "0"]:
+            editor.feed(key)
+        wait_for(editor, lambda: any(server.name == "ty" and server.capabilities
+                                     for server in editor.services.servers))
+        previous_services = editor.services
+        editor.execute("definition")
+        wait_for(editor, lambda: editor.document.path == target)
+        assert editor.view(0, 2)["cursor"] == [0, 4]
+        assert previous_services.servers == []
+        editor.execute("b#")
+        assert editor.document.path == source
+        assert editor.document.line(1) == "finish() #X"
+        assert editor.document.dirty
+        assert source.read_text() == "from helpers import finish\nfinish()\n"
+    finally:
+        editor.close()

@@ -238,18 +238,22 @@ class Document:
             if position.identifier in snapshot:
                 position.offset = snapshot[position.identifier]
 
-    def save(self, *, insert_final_newline=True):
-        if self.path is None:
+    def save(self, *, insert_final_newline=True, path=None):
+        saving_as = path is not None
+        path = Path(path) if saving_as else self.path
+        if path is None:
             raise ValueError("no file name")
         trailing = self.line_ending if insert_final_newline else ""
         if self.final_newline:
             trailing = self.final_ending
-        destination = self.path.resolve()
+        destination = path.parent.resolve() / path.name if saving_as else path.resolve()
         try:
-            destination_mode = destination.stat().st_mode
+            destination_mode = (destination.lstat() if saving_as else destination.stat()).st_mode
         except FileNotFoundError:
             mode = None
         else:
+            if saving_as:
+                raise FileExistsError(f"{path} already exists")
             if not S_ISREG(destination_mode):
                 raise OSError(f"{destination} is not a regular file")
             mode = S_IMODE(destination_mode) & 0o777
@@ -264,11 +268,15 @@ class Document:
                 stream.write((self.text + trailing).encode("utf-8"))
                 stream.flush()
                 os.fsync(stream.fileno())
-            temporary.replace(destination)
+            if saving_as:
+                os.link(temporary, destination)
+            else:
+                temporary.replace(destination)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
         self.final_newline = bool(trailing)
         self.final_ending = trailing
+        self.path = path
         self.saved_revision = self.undo_stack[-1].revision if self.undo_stack else 0
         self._group_transaction = None

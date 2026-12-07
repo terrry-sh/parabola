@@ -1,8 +1,11 @@
 """The editing session shared by the terminal and other clients."""
 
 from bisect import bisect_left, bisect_right
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from itertools import groupby
+from pathlib import Path
+from shlex import split
 
 import regex
 
@@ -97,14 +100,36 @@ class ChangeRepeat:
 
 @dataclass
 class MacroPlayback:
+    groups: ExitStack
+    documents: set[Document] = field(default_factory=set)
     keys_left: int = MACRO_KEYS
     depth: int = 0
     stopped: bool = False
 
+    def group(self, document):
+        if document not in self.documents:
+            self.groups.enter_context(document.group_changes())
+            self.documents.add(document)
+
+
+@dataclass
+class Buffer:
+    number: int
+    document: Document
+    path_key: Path | None
+    cursor: int = 0
+    goal_column: int | float | None = None
+    extra_cursors: list[Caret] = field(default_factory=list)
+    follow_cursors: bool = False
+    previous_cursors: tuple[TrackedPosition, list[Caret]] | None = None
+
 
 class Editor:
     def __init__(self, document=None, config=None, *, enable_languages=False):
-        self.document = document if document is not None else Document()
+        self._buffers: dict[int, Buffer] = {}
+        self._next_buffer = 1
+        self._buffer = self._add_buffer(document if document is not None else Document())
+        self._alternate_buffer = None
         self.config = config if config is not None else Config()
         self.input = InputEngine()
         self.mode = "normal"
@@ -142,6 +167,19 @@ class Editor:
         self.services = None
         self._setup_language()
 
+    @property
+    def document(self):
+        return self._buffer.document
+
+    def _add_buffer(self, document, path_key=None):
+        if path_key is None and document.path is not None:
+            path_key = Path(document.path).resolve()
+        number = self._next_buffer
+        self._next_buffer += 1
+        buffer = Buffer(number, document, path_key)
+        self._buffers[number] = buffer
+        return buffer
+
     def _setup_language(self):
         if not self.enable_languages:
             return
@@ -150,27 +188,73 @@ class Editor:
         if self.language and self.document.path is not None:
             self.services = LanguageServices(self, self.language)
 
-    def open_path(self, path):
-        if self.document.dirty:
-            raise ValueError("Save the current file before opening a definition in another file")
-        document = Document.open(path)
+    def open_path(self, path, *, activate=True):
+        path = Path(path).expanduser()
+        path_key = path.resolve()
+        buffer = next((buffer for buffer in self._buffers.values() if buffer.path_key == path_key), None)
+        if buffer is None:
+            buffer = self._add_buffer(Document.open(path), path_key)
+        if activate:
+            self._activate_buffer(buffer)
+
+    def _activate_buffer(self, target):
+        if target is self._buffer:
+            return
+        if self.mode == "insert":
+            self._run(Command("finish_insert"))
+        current = self._buffer
+        current.cursor, current.goal_column = self.cursor, self.goal_column
+        current.extra_cursors, current.previous_cursors = self.extra_cursors, self.previous_cursors
+        current.follow_cursors = self.follow_cursors
         self.close()
-        for caret in self.extra_cursors:
-            self._release_caret(caret)
-        self.extra_cursors = []
-        self._release_previous_cursors()
-        self.follow_cursors = False
-        self.cursor_insert = False
         self.services = None
-        self.document = document
-        self.cursor = 0
+        self._buffer = target
+        self._alternate_buffer = current.number
+        self.cursor = self._normal_position(target.cursor)
+        self.goal_column = target.goal_column
+        self.extra_cursors, self.previous_cursors = target.extra_cursors, target.previous_cursors
+        self.follow_cursors = target.follow_cursors
+        self.cursor_insert = False
         self.visual_anchor = None
         self.block_replay = None
         self.block_insert = None
         self.mode = "normal"
         self.insert_repeat = None
-        self.goal_column = None
+        self.input.reset()
+        self.prompt = ""
+        if self.playback is not None:
+            self.playback.group(self.document)
         self._setup_language()
+
+    def _cycle_buffers(self, step):
+        numbers = list(self._buffers)
+        index = (numbers.index(self._buffer.number) + step) % len(numbers)
+        self._activate_buffer(self._buffers[numbers[index]])
+
+    def _delete_buffer(self, force):
+        buffer = self._buffer
+        if not force and buffer.document.dirty:
+            raise ValueError("No write since last change (use :bd! to discard this buffer)")
+        if len(self._buffers) == 1:
+            self._activate_buffer(self._add_buffer(Document()))
+        else:
+            self._cycle_buffers(1)
+        del self._buffers[buffer.number]
+        if self._alternate_buffer == buffer.number:
+            self._alternate_buffer = None
+        document = buffer.document
+        self._release_buffer_carets(document, buffer.extra_cursors)
+        if buffer.previous_cursors is not None:
+            position, carets = buffer.previous_cursors
+            document.release(position)
+            self._release_buffer_carets(document, carets)
+
+    @staticmethod
+    def _release_buffer_carets(document, carets):
+        for caret in carets:
+            document.release(caret.position)
+            if caret.insert_start is not None:
+                document.release(caret.insert_start)
 
     def close(self):
         if self.services is not None:
@@ -463,14 +547,15 @@ class Editor:
         if self.playback is not None:
             self._play_keys(keys, command.count)
             return
-        self.playback = MacroPlayback()
-        try:
-            with self.document.group_changes():
+        with ExitStack() as groups:
+            self.playback = MacroPlayback(groups)
+            self.playback.group(self.document)
+            try:
                 self._play_keys(keys, command.count)
-        finally:
-            if self.playback.stopped:
-                self.input.reset()
-            self.playback = None
+            finally:
+                if self.playback.stopped:
+                    self.input.reset()
+                self.playback = None
 
     def _play_keys(self, keys, count):
         playback = self.playback
@@ -502,28 +587,96 @@ class Editor:
 
     def execute(self, command):
         command = command.strip()
-        if command in {"q", "q!", "quit", "quit!"}:
-            if self.document.dirty and not command.endswith("!"):
-                self.status = "No write since last change (use :q! to discard)"
-            else:
-                self.closed = True
-        elif command in {"w", "write", "wq", "x"}:
-            try:
-                self.document.save(insert_final_newline=self.config.insert_final_newline)
-            except (OSError, ValueError) as error:
-                self.status = str(error)
+        try:
+            if command in {"q", "q!", "quit", "quit!"}:
+                self._quit(force=command.endswith("!"))
+            elif command in {"w", "write", "wq", "x"}:
+                self._write_buffer(self._buffer)
+                if command in {"wq", "x"}:
+                    self._quit()
+            elif command in {"wa", "wall", "wqa"}:
+                for buffer in list(self._buffers.values()):
+                    if buffer.document.dirty:
+                        self._write_buffer(buffer)
+                if command == "wqa":
+                    self._quit()
+            elif self._buffer_command(command):
                 return
-            self.status = f"{self.document.path} written"
-            if self.services is not None:
-                self.services.save()
-            self.closed = command in {"wq", "x"}
-        elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
-            if self.services is None:
-                self.status = "No language server configured for this file"
-            else:
-                self.services.command(command)
-        elif command:
-            self.status = f"Unknown command: {command}"
+            elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
+                if self.services is None:
+                    self.status = "No language server configured for this file"
+                else:
+                    self.services.command(command)
+            elif command:
+                self.status = f"Unknown command: {command}"
+        except (OSError, ValueError) as error:
+            self._stop_playback(str(error))
+
+    def _write_buffer(self, buffer):
+        document = buffer.document
+        document.save(insert_final_newline=self.config.insert_final_newline)
+        self.status = f"{document.path} written"
+        if buffer is self._buffer and self.services is not None:
+            self.services.save()
+
+    def _quit(self, *, force=False):
+        if not force:
+            dirty = next((buffer for buffer in self._buffers.values() if buffer.document.dirty), None)
+            if dirty is not None:
+                path = dirty.document.path or "[No Name]"
+                raise ValueError(f"No write since last change in buffer {dirty.number}: {path} (use :q! to discard)")
+        self.closed = True
+
+    def _buffer_command(self, command):
+        parts = command.split(maxsplit=1)
+        if not parts:
+            return False
+        name, argument = parts[0], parts[1] if len(parts) == 2 else ""
+        if name in {"e", "edit"}:
+            if not argument:
+                raise ValueError("Usage: :edit <path>")
+            self.open_path(self._command_path(argument))
+        elif name in {"w", "write"} and argument and self.document.path is None:
+            self._write_unnamed(self._command_path(argument))
+        elif command in {"bn", "bnext", "bp", "bprevious"}:
+            self._cycle_buffers(-1 if name in {"bp", "bprevious"} else 1)
+        elif name in {"b", "buffer", "b#"}:
+            number = self._alternate_buffer if command == "b#" or argument == "#" else None
+            if argument.isascii() and argument.isdecimal():
+                number = int(argument)
+            if number not in self._buffers:
+                raise ValueError("No such buffer (use :ls to list buffers)")
+            self._activate_buffer(self._buffers[number])
+        elif command in {"ls", "buffers"}:
+            self.status = "  ".join(
+                f"{buffer.number}{'%' if buffer is self._buffer else ''}"
+                f"{'+' if buffer.document.dirty else ''} "
+                f"{buffer.document.path.name if buffer.document.path is not None else '[No Name]'}"
+                for buffer in self._buffers.values()
+            )
+        elif command in {"bd", "bdelete", "bd!", "bdelete!"}:
+            self._delete_buffer(name.endswith("!"))
+        else:
+            return False
+        return True
+
+    @staticmethod
+    def _command_path(argument):
+        if argument.startswith(("'", '"')) or "\\ " in argument:
+            paths = split(argument)
+            if len(paths) != 1:
+                raise ValueError("Expected one file path")
+            argument = paths[0]
+        return Path(argument).expanduser()
+
+    def _write_unnamed(self, path):
+        key = path.resolve()
+        if any(buffer.path_key == key for buffer in self._buffers.values()):
+            raise ValueError(f"{path} is already open in another buffer")
+        self.document.save(insert_final_newline=self.config.insert_final_newline, path=path)
+        self._buffer.path_key = key
+        self.status = f"{path} written"
+        self._setup_language()
 
     def _prompt(self, command):
         self.prompt, self.prompt_text = command.text, ""
@@ -1521,6 +1674,15 @@ class Editor:
         end = min(top + height, self.document.line_count)
         row, column = self.document.coordinates(self.cursor)
         return {
+            "buffer": self._buffer.number,
+            "buffers": [
+                {
+                    "number": buffer.number,
+                    "path": str(buffer.document.path) if buffer.document.path is not None else "",
+                    "dirty": buffer.document.dirty,
+                }
+                for buffer in self._buffers.values()
+            ],
             "lines": [self.document.line(index) for index in range(top, end)],
             "line_count": self.document.line_count,
             "cursor": [row, column],

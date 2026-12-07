@@ -18,23 +18,26 @@ def interrupt(_signal, _frame):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="parabola", description="Edit a file using Vim-style keys.")
-    parser.add_argument("file", type=Path, nargs="?", help="UTF-8 file to open or create")
+    parser = argparse.ArgumentParser(prog="parabola", description="Edit files using Vim-style keys.")
+    parser.add_argument("files", metavar="file", type=Path, nargs="*", help="UTF-8 files to open or create")
     parser.add_argument("--config", type=Path, help="override the TOML configuration path")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--listen", type=Path, metavar="SOCKET", help="run headless on a local Unix socket")
     mode.add_argument("--connect", type=Path, metavar="SOCKET", help="attach the TUI to a running instance")
     args = parser.parse_args(argv)
-    if args.connect is not None and (args.file is not None or args.config is not None):
+    if args.connect is not None and (args.files or args.config is not None):
         parser.error("--connect uses the server's file and configuration")
-    if args.connect is None and args.file is None:
+    if args.connect is None and not args.files:
         parser.error("a file is required")
     editor = None
     try:
         if args.connect is not None:
             editor = RemoteEditor(args.connect)
         else:
-            editor = Editor(Document.open(args.file), Config.load(args.config), enable_languages=True)
+            first, *others = args.files
+            editor = Editor(Document.open(first.expanduser()), Config.load(args.config), enable_languages=True)
+            for path in others:
+                editor.open_path(path, activate=False)
         if args.listen is not None:
             previous = signal.signal(signal.SIGTERM, interrupt)
             try:

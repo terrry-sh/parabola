@@ -27,13 +27,15 @@ def eventually(check, timeout=8):
 def test_default_tui_opens_edits_saves_and_quits(tmp_path):
     path = tmp_path / "notes.txt"
     path.write_text("hello world\n")
+    second = tmp_path / "second.txt"
+    second.write_text("alternate buffer\n")
     config = tmp_path / "config.toml"
     config.write_text("")
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         process = subprocess.Popen(
-            [sys.executable, "-m", "parabola", "--config", str(config), str(path)],
+            [sys.executable, "-m", "parabola", "--config", str(config), str(path), str(second)],
             stdin=slave, stdout=slave, stderr=slave, env={**os.environ, "TERM": "xterm-256color"},
         )
     except BaseException:
@@ -62,7 +64,14 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
             return process.poll() is not None
 
         eventually(screen_drawn)
-        os.write(master, b"\x16")
+        os.write(master, b":bn\r")
+
+        def second_drawn():
+            read_output()
+            return b"alternate buffer" in output
+
+        eventually(second_drawn)
+        os.write(master, b":bp\r\x16")
 
         def block_drawn():
             read_output()
@@ -98,6 +107,7 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
             raise AssertionError(output.decode(errors="replace")) from error
         assert process.returncode == 0
         assert path.read_bytes() == b"ZwoZrld!!!\n"
+        assert second.read_bytes() == b"alternate buffer\n"
     finally:
         if process.poll() is None:
             process.kill()
@@ -109,11 +119,13 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "notes.txt"
     path.write_text("hello world\nsecond row\n")
+    second = tmp_path / "second.txt"
+    second.write_text("other file\n")
     config = tmp_path / "config.toml"
     config.write_text("")
     socket_path = "parabola.sock"
     process = subprocess.Popen(
-        [sys.executable, "-m", "parabola", "--config", str(config), "--listen", socket_path, str(path)],
+        [sys.executable, "-m", "parabola", "--config", str(config), "--listen", socket_path, str(path), str(second)],
         stderr=subprocess.PIPE,
     )
 
@@ -153,6 +165,15 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
             assert client.view(0, 2)["lines"] == ["rld", "cond row"]
             client.feed("<C-r>")
             assert client.view(0, 2)["lines"] == ["Xrld", "Xcond row"]
+            for key in [":", "b", "n", "<CR>", "x"]:
+                client.feed(key)
+            state = client.view(0, 1)
+            assert state["buffer"] == 2
+            assert state["lines"] == ["ther file"]
+            assert state["buffers"] == [
+                {"number": 1, "path": str(path), "dirty": True},
+                {"number": 2, "path": str(second), "dirty": True},
+            ]
         finally:
             client.close()
         # Invalid input from a disconnected client must not end the session.
@@ -164,11 +185,16 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
             assert client.view(0, 1)["dirty"]
             for key in [":", "w", "q", "<CR>"]:
                 client.feed(key)
+            assert not client.closed
+            assert "No write since last change in buffer 1" in client.view(0, 1)["status"]
+            for key in [":", "w", "q", "a", "<CR>"]:
+                client.feed(key)
             assert client.closed
         finally:
             client.close()
         assert process.wait(timeout=8) == 0
         assert path.read_bytes() == b"Xrld\nXcond row\n"
+        assert second.read_bytes() == b"ther file\n"
         assert not os.path.exists(socket_path)
     finally:
         if process.poll() is None:

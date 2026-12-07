@@ -1,0 +1,128 @@
+from parabola.document import Document
+from parabola.editor import Editor
+
+
+def make_editor(tmp_path):
+    first, second = tmp_path / "first.txt", tmp_path / "second file.txt"
+    first.write_text("alpha\nbravo\n")
+    second.write_text("charlie\n")
+    return Editor(Document.open(first)), first, second
+
+
+def test_edit_and_switch_preserve_per_buffer_state(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    for key in ["Q", "j", "l", "x"]:
+        editor.feed(key)
+    editor.execute(f'edit "{second}"')
+    assert editor.view(0, 2)["extra_cursors"] == []
+    editor.feed("x")
+    editor.execute("b#")
+    state = editor.view(0, 2)
+    assert state["buffer"] == 1
+    assert state["lines"] == ["lpha", "bavo"]
+    assert state["cursor"] == [1, 1]
+    assert state["extra_cursors"] == [[0, 0]]
+    assert state["buffers"] == [
+        {"number": 1, "path": str(first), "dirty": True},
+        {"number": 2, "path": str(second), "dirty": True},
+    ]
+    editor.feed("u")
+    assert editor.document.text == "alpha\nbravo"
+    editor.execute("bnext")
+    assert editor.document.text == "harlie"
+    editor.feed("u")
+    assert editor.document.text == "charlie"
+    editor.execute("bnext")
+    assert editor.document.path == first
+
+
+def test_existing_path_alias_reuses_the_same_buffer(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    alias = tmp_path / "alias.txt"
+    alias.symlink_to(first)
+    editor.feed("x")
+    editor.open_path(second)
+    editor.open_path(alias)
+    assert editor.document.path == first
+    assert editor.document.text == "lpha\nbravo"
+    editor.execute("ls")
+    assert editor.status == "1%+ first.txt  2 second file.txt"
+
+
+def test_write_quit_protects_hidden_changes_and_write_all_saves_them(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    editor.feed("x")
+    editor.open_path(second)
+    editor.feed("x")
+    editor.execute("wq")
+    assert not editor.closed
+    assert "No write since last change in buffer 1" in editor.status
+    assert first.read_text() == "alpha\nbravo\n"
+    assert second.read_text() == "harlie\n"
+    editor.execute("wqa")
+    assert editor.closed
+    assert first.read_text() == "lpha\nbravo\n"
+
+
+def test_write_all_failure_retains_unsaved_buffer_and_session(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    second.chmod(0o444)
+    editor.feed("x")
+    editor.open_path(second)
+    editor.feed("x")
+    editor.execute("wqa")
+    assert not editor.closed
+    assert "read-only" in editor.status
+    assert first.read_text() == "lpha\nbravo\n"
+    assert second.read_text() == "charlie\n"
+    assert editor.document.text == "harlie"
+    assert editor.document.dirty
+
+
+def test_buffer_delete_and_safe_naming_of_replacement_buffer(tmp_path):
+    editor, first, _ = make_editor(tmp_path)
+    editor.feed("x")
+    editor.execute("bd")
+    assert "No write" in editor.status
+    assert editor.document.text == "lpha\nbravo"
+    editor.execute("bd!")
+    assert editor.view(0, 1)["buffers"] == [{"number": 2, "path": "", "dirty": False}]
+    for key in ["i", "X", "<Esc>"]:
+        editor.feed(key)
+    editor.execute(f"w {first}")
+    assert "already exists" in editor.status
+    assert editor.document.path is None
+    assert editor.document.dirty
+    target = tmp_path / "renamed buffer.txt"
+    editor.execute(f'w "{target}"')
+    assert editor.document.path == target
+    assert target.read_text() == "X\n"
+    assert first.read_text() == "alpha\nbravo\n"
+
+
+def test_failed_edit_leaves_active_buffer_untouched(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    second.write_bytes(b"\xff")
+    editor.feed("x")
+    editor.execute(f'e "{second}"')
+    assert "utf-8" in editor.status
+    assert editor.document.path == first
+    assert editor.document.dirty
+    assert len(editor.view(0, 2)["buffers"]) == 1
+
+
+def test_macro_groups_edits_once_in_each_buffer(tmp_path):
+    first, second = tmp_path / "a.txt", tmp_path / "b.txt"
+    first.write_text("abcdef\n")
+    second.write_text("uvwxyz\n")
+    editor = Editor(Document.open(first))
+    editor.open_path(second, activate=False)
+    for key in ["q", "a", "x", ":", "b", "n", "<CR>", "x", ":", "b", "p", "<CR>", "x", "q", "@", "a"]:
+        editor.feed(key)
+    assert editor.document.text == "ef"
+    editor.feed("u")
+    assert editor.document.text == "cdef"
+    editor.execute("bn")
+    assert editor.document.text == "wxyz"
+    editor.feed("u")
+    assert editor.document.text == "vwxyz"

@@ -123,11 +123,20 @@ def run(screen, editor):
         except curses.error:
             pass
     viewport = Viewport()
+    viewports = {}
+    buffer = None
     while not editor.closed:
         editor.poll()
         height, width = screen.getmaxyx()
         body = min(500, max(1, height - 2))
         state = editor.view(viewport.top, body)
+        number = state.get("buffer")
+        if number != buffer:
+            viewport = viewports.setdefault(number, Viewport())
+            live = {item["number"] for item in state["buffers"]}
+            viewports = {key: view for key, view in viewports.items() if key in live}
+            buffer = number
+            state = editor.view(viewport.top, body)
         row, column = state["cursor"]
         relative_row = row - viewport.top
         cursor_line = (state["lines"][relative_row] if 0 <= relative_row < len(state["lines"])
@@ -163,8 +172,12 @@ def run(screen, editor):
             multiple = "  MULTI" if state.get("cursor_count") else ""
             if multiple and state.get("follow"):
                 multiple += " FOLLOW"
+            buffers = state.get("buffers", [])
+            buffer_label = f" b{buffer}" if len(buffers) > 1 else ""
+            if any(item["dirty"] and item["number"] != buffer for item in buffers):
+                buffer_label += " [+ elsewhere]"
             mode = state["mode"].replace("-", " ").upper()
-            draw_line(screen, height - 2, f" {mode}{recording}{multiple}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
+            draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
                       0, width, curses.A_REVERSE)
         choices = state["choices"][:max(0, body - 1)]
         for index, choice in enumerate(choices, 1):

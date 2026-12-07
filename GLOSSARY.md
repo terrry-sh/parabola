@@ -16,6 +16,10 @@ The modal logic that interprets a sequence of keys as a Vim motion, operator, or
 
 An open text buffer and its edit history. Cursor and viewport state describe how the session presents the document.
 
+**Buffer**
+
+A numbered entry in the editing session that keeps a document open, including its unsaved edits and cursor state, while another file is active.
+
 **Visual selection**
 
 The text between the anchor and the active cursor in Visual mode. Characterwise selections include both endpoints, linewise selections cover full lines, and blockwise selections cover a rectangle in terminal display columns.
