@@ -106,11 +106,40 @@ def test_cross_file_definition_preserves_unsaved_source_buffer(tmp_path):
         editor.execute("definition")
         wait_for(editor, lambda: editor.document.path == target)
         assert editor.view(0, 2)["cursor"] == [0, 4]
-        assert previous_services.servers == []
+        assert previous_services.servers == editor.services.servers
+        for key in ["0", "i", *"# unsaved helper", "<CR>", "<Esc>"]:
+            editor.feed(key)
         editor.execute("b#")
         assert editor.document.path == source
         assert editor.document.line(1) == "finish() #X"
         assert editor.document.dirty
         assert source.read_text() == "from helpers import finish\nfinish()\n"
+        editor.execute("definition")
+        wait_for(editor, lambda: editor.document.path == target)
+        assert editor.view(0, 2)["cursor"] == [1, 4]
+        assert target.read_text() == "def finish():\n    return 1\n"
+    finally:
+        editor.close()
+
+
+@pytest.mark.parametrize(("hook", "expected"), [
+    ("format-on-save", "import os\n\nvalue = [1, 2]\n"),
+    ("fix-on-save", "\nvalue=[1,2]\n"),
+])
+def test_python_save_hooks_are_independent(tmp_path, hook, expected):
+    path = tmp_path / "example.py"
+    original = "import os\n\nvalue=[1,2]\n"
+    path.write_text(original)
+    config = tmp_path / "editor.toml"
+    config.write_text(f"[language.python]\n{hook} = true\n")
+    editor = Editor(Document.open(path), Config.load(config))
+    try:
+        editor.execute("w")
+        assert path.read_text() == expected
+        assert not editor.document.dirty
+        assert editor.document.text == expected.rstrip("\n")
+        editor.feed("u")
+        assert editor.document.text == original.rstrip("\n")
+        assert editor.document.dirty
     finally:
         editor.close()

@@ -5,12 +5,18 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .project import PICKER_COMMANDS
+
 
 @dataclass(frozen=True)
 class Config:
     insert_final_newline: bool = True
     language_servers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     server_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    leader: str = "\\"
+    picker_keys: dict[str, str] = field(default_factory=lambda: PICKER_COMMANDS.copy())
+    python_format_on_save: bool = False
+    python_fix_on_save: bool = False
 
     @classmethod
     def load(cls, path=None):
@@ -29,7 +35,22 @@ class Config:
             raise TypeError("editor.insert-final-newline must be true or false")
         languages = cls._lists(data, "language", "servers", allow_empty=True)
         commands = cls._lists(data, "language-server", "command", allow_empty=False)
-        return cls(value, languages, commands)
+        leader = options.get("leader", "\\")
+        bindings = data.get("keybindings", {})
+        if not isinstance(bindings, dict):
+            raise TypeError("keybindings must be a TOML table")
+        keys = {name: bindings.get(name, key) for name, key in PICKER_COMMANDS.items()}
+        for name, key in {"editor.leader": leader, **keys}.items():
+            if not isinstance(key, str) or len(key) != 1 or not key.isprintable():
+                raise ValueError(f"{name} must be one printable key")
+        if len(set(keys.values())) != len(keys):
+            raise ValueError("Picker keybindings must be distinct")
+        python = data.get("language", {}).get("python", {})
+        format_on_save = python.get("format-on-save", False)
+        fix_on_save = python.get("fix-on-save", False)
+        if not isinstance(format_on_save, bool) or not isinstance(fix_on_save, bool):
+            raise TypeError("Python format-on-save and fix-on-save must be true or false")
+        return cls(value, languages, commands, leader, keys, format_on_save, fix_on_save)
 
     @staticmethod
     def _lists(data, table, key, *, allow_empty):

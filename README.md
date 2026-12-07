@@ -11,7 +11,19 @@ uv sync
 uv run parabola notes.txt
 ```
 
+Run `parabola .` from a project to open its file picker (or `uv run parabola /path/to/project` from this checkout). A file launch opens the file directly and roots navigation at its nearest Git checkout or its parent directory.
+
+| Default keys | Command | Action |
+| --- | --- | --- |
+| `\f` | `:files` | Find files under the navigation root |
+| `\b` | `:pick-buffer` | Switch between open buffers |
+| `\/` | `:project-search` | Find text across the project |
+
+Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview, and press Enter to open or Escape to cancel. Project discovery honors nested `.gitignore` rules. Ctrl-D toggles dotfiles; Ctrl-R toggles regex search in the project search picker. Search defaults to literal text and uses unsaved in-project buffers in place of their disk contents. No `rg`, `fd`, or `fzf` installation is required.
+
 Pass several paths to open a session with multiple buffers. Use `:edit <path>` to open another file, `:ls` to list buffers, `:bn` / `:bp` to cycle, `:b N` to select by number, and `:b#` to return to the previous buffer. Switching preserves unsaved text, undo history, and cursor positions. `:w` writes the current buffer, `:wa` writes all modified buffers, and `:wqa` writes them and quits. `:q` refuses to discard unsaved changes in any buffer; `:q!` explicitly discards them. `:bd` closes the current buffer, and `:bd!` discards its edits. To name an unnamed buffer, use `:w <new-path>`.
+
+Clean buffers reload when their files change on disk, with fresh undo history. Ordinary saves refuse to overwrite external edits or recreate a deleted file. Use `:e!` to take the disk version or `:w!` to keep the buffer version. If the file is missing, its text stays visible.
 
 Use `h`, `j`, `k`, `l` or arrows to move; `w`, `b`, and `e` to move by word; and `gg` / `G` to jump. Insert text with `i`, `a`, or `o`, then press Escape. Try `dw` to delete a word, `yy` and `p` to copy and paste a line, `/` and `n` to search, and `u` / Ctrl-R to undo and redo. Use `:w` to save, `:q` to quit, or `:wq` for both. `:q!` discards unsaved edits.
 
@@ -32,11 +44,19 @@ The default config path is `$XDG_CONFIG_HOME/parabola/config.toml`, or `~/.confi
 ```toml
 [editor]
 insert-final-newline = false
+leader = " "  # Optional; bare Space normally moves right like l.
+
+[keybindings]
+files = "f"
+pick-buffer = "b"
+project-search = "/"
 ```
 
 ## Language features
 
 Python, Rust, Markdown, YAML, TOML, and JSON have built-in Tree-sitter highlighting. Python uses bundled ty for type checking and code intelligence and Ruff for lint diagnostics, fixes, and formatting. The other built-in languages discover `rust-analyzer`, `marksman`, `yaml-language-server`, `taplo`, and `vscode-json-language-server` on `PATH`.
+
+Language servers stay running per workspace and receive edits from hidden buffers. Python can use a nearer `pyproject.toml` than the navigation root. To run Ruff on save, opt into either `format-on-save = true` or `fix-on-save = true` under `[language.python]`. Both default to off; when both are enabled, safe fixes run before formatting.
 
 Use `:servers` to see available servers, `:diagnostics` to list problems, `:complete` to list completions, `:definition` to jump, `:fix` to list fixes on the cursor line, and `:format` to format. Select an offered item with `:pick N`. An alternative Python server can replace ty while retaining Ruff:
 

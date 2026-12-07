@@ -14,11 +14,27 @@ The modal logic that interprets a sequence of keys as a Vim motion, operator, or
 
 **Document**
 
-An open text buffer and its edit history. Cursor and viewport state describe how the session presents the document.
+The editable text and undo history owned by a buffer.
 
 **Buffer**
 
-A numbered entry in the editing session that keeps a document open, including its unsaved edits and cursor state, while another file is active.
+A numbered entry in the editing session that owns a document and its dirty state, even when hidden.
+
+**View**
+
+The cursor, selection, scroll position, and extra cursors used to present a buffer.
+
+**Navigation root**
+
+The fixed directory that bounds project file discovery and text search for an editing session.
+
+**Language workspace**
+
+The root and open documents served by a language-server instance. Its root can be nearer to a file than the navigation root.
+
+**Picker**
+
+A keyboard-driven list of files, buffers, or project search matches with a preview. Previewing an item does not open it or change the active buffer.
 
 **Visual selection**
 

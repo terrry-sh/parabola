@@ -15,6 +15,17 @@ from ._rope import Rope
 GRAPHEME = regex.compile(r"\X")
 
 
+def disk_signature(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def disk_state(path):
+    try:
+        return disk_signature(path.stat())
+    except FileNotFoundError:
+        return None
+
+
 def cell_width(grapheme, column, tab_width=8):
     if grapheme == "\t":
         return tab_width - column % tab_width
@@ -50,6 +61,7 @@ class Document:
     def __init__(self, text="", *, path=None, line_ending="\n", final_newline=False):
         self.rope = Rope(text)
         self.path = path
+        self.disk_version = None
         self.line_ending = line_ending
         self.final_newline = final_newline
         self.final_ending = line_ending if final_newline else ""
@@ -66,14 +78,21 @@ class Document:
         self._next_position = 0
 
     @classmethod
-    def open(cls, path):
+    def open(cls, path, *, must_exist=False):
         path = Path(path)
         try:
             if not S_ISREG(path.stat().st_mode):
                 raise OSError(f"{path} is not a regular file")
-            text = path.read_bytes().decode("utf-8")
+            with path.open("rb") as stream:
+                version = disk_signature(os.fstat(stream.fileno()))
+                text = stream.read().decode("utf-8")
+                if version != disk_signature(os.fstat(stream.fileno())):
+                    raise OSError(f"{path} changed while reading")
         except FileNotFoundError:
+            if must_exist:
+                raise FileNotFoundError(f"{path} is missing") from None
             text = ""
+            version = None
         first_newline = text.find("\n")
         ending = "\r\n" if first_newline > 0 and text[first_newline - 1] == "\r" else "\n"
         trailing = "\r\n" if text.endswith("\r\n") else "\n" if text.endswith("\n") else ""
@@ -81,6 +100,7 @@ class Document:
             text = text[:-len(trailing)]
         document = cls(text, path=path, line_ending=ending, final_newline=bool(trailing))
         document.final_ending = trailing
+        document.disk_version = version
         return document
 
     @property
@@ -238,7 +258,11 @@ class Document:
             if position.identifier in snapshot:
                 position.offset = snapshot[position.identifier]
 
-    def save(self, *, insert_final_newline=True, path=None):
+    def check_disk(self, path):
+        if disk_state(path) != self.disk_version:
+            raise ValueError(f"{path} changed on disk (use :e! to reload or :w! to overwrite)")
+
+    def save(self, *, insert_final_newline=True, path=None, force=False, text=None):
         saving_as = path is not None
         path = Path(path) if saving_as else self.path
         if path is None:
@@ -247,6 +271,8 @@ class Document:
         if self.final_newline:
             trailing = self.final_ending
         destination = path.parent.resolve() / path.name if saving_as else path.resolve()
+        if not saving_as and not force:
+            self.check_disk(destination)
         try:
             destination_mode = (destination.lstat() if saving_as else destination.stat()).st_mode
         except FileNotFoundError:
@@ -265,18 +291,26 @@ class Document:
                 temporary = Path(stream.name)
                 if mode is not None:
                     os.fchmod(stream.fileno(), mode)
-                stream.write((self.text + trailing).encode("utf-8"))
+                stream.write(((self.text if text is None else text) + trailing).encode("utf-8"))
                 stream.flush()
                 os.fsync(stream.fileno())
-            if saving_as:
-                os.link(temporary, destination)
-            else:
-                temporary.replace(destination)
+                if saving_as or (not force and self.disk_version is None):
+                    os.link(temporary, destination)
+                    temporary.unlink()
+                else:
+                    if not force:
+                        self.check_disk(destination)
+                    temporary.replace(destination)
+                version = disk_signature(os.fstat(stream.fileno()))
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
         self.final_newline = bool(trailing)
         self.final_ending = trailing
         self.path = path
+        self.disk_version = version
+        self.mark_saved()
+
+    def mark_saved(self):
         self.saved_revision = self.undo_stack[-1].revision if self.undo_stack else 0
         self._group_transaction = None

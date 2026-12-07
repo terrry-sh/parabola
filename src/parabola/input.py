@@ -14,6 +14,7 @@ class Command:
 
 MOTIONS = {
     "h": "h", "j": "j", "k": "k", "l": "l",
+    " ": "l",
     "<Left>": "h", "<Down>": "j", "<Up>": "k", "<Right>": "l",
     "w": "w", "b": "b", "e": "e", "W": "W", "B": "B", "E": "E",
     "0": "0", "^": "^", "$": "$", "G": "G",
@@ -42,7 +43,9 @@ VISUAL_EDITS = {
 
 
 class InputEngine:
-    def __init__(self):
+    def __init__(self, leader="\\", bindings=None):
+        self.leader = leader
+        self.bindings = bindings or {}
         self.reset()
 
     def reset(self):
@@ -65,6 +68,12 @@ class InputEngine:
         if key == "<Esc>":
             self.reset()
             return Command("visual_exit") if visual else None
+        if self.prefix == "leader":
+            self.reset()
+            return Command("picker", text=self.bindings[key]) if key in self.bindings else None
+        if not visual and not self.operator and not self.prefix and key == self.leader:
+            self.prefix = "leader"
+            return None
         if self.prefix in {"q", "@"}:
             if self.prefix == "q" and key == "=":
                 count = self.count

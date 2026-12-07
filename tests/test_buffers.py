@@ -126,3 +126,43 @@ def test_macro_groups_edits_once_in_each_buffer(tmp_path):
     assert editor.document.text == "wxyz"
     editor.feed("u")
     assert editor.document.text == "vwxyz"
+
+
+def test_clean_reload_preserves_cursor_and_starts_new_undo_history(tmp_path):
+    editor, first, _ = make_editor(tmp_path)
+    for key in ["x", "u", "j", "l", "l"]:
+        editor.feed(key)
+    first.write_text("different\nbr\n")
+    editor.poll()
+    assert editor.document.text == "different\nbr"
+    assert editor.view(0, 2)["cursor"] == [1, 1]
+    editor.feed("<C-r>")
+    assert editor.document.text == "different\nbr"
+    editor.execute("w")
+    assert "written" in editor.status
+
+
+def test_external_conflicts_require_explicit_resolution(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    editor.feed("x")
+    editor.open_path(second)
+    first.write_text("external\n")
+    editor.execute("wa")
+    assert "changed on disk" in editor.status
+    assert first.read_text() == "external\n"
+    editor.execute("b#")
+    assert editor.document.text == "lpha\nbravo"
+    editor.execute("e!")
+    editor.feed("u")
+    assert editor.document.text == "external"
+    first.unlink()
+    editor.poll()
+    assert editor.document.text == "external"
+    editor.execute("e!")
+    assert "missing" in editor.status
+    editor.execute("w")
+    assert not first.exists()
+    editor.execute("w!")
+    assert first.read_text() == "external\n"
+    editor.execute("w")
+    assert "written" in editor.status

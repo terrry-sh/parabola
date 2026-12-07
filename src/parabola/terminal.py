@@ -27,6 +27,9 @@ SPECIAL = {
     "\x12": "<C-r>",
     "\x16": "<C-v>",
     "\x0c": "<C-l>",
+    "\x04": "<C-d>",
+    "\x0e": "<C-n>",
+    "\x10": "<C-p>",
 }
 
 
@@ -100,6 +103,28 @@ class Viewport:
         self.left = min(max(self.left, column - width + 1), column)
 
 
+def draw_picker(screen, picker, height, width):
+    prompt = f"{picker['title']}: {picker['query']}"
+    cells = sum(count for _, count, _, _ in screen_cells(prompt))
+    left = max(0, cells - width + 1)
+    draw_line(screen, 0, prompt, left, width, curses.A_BOLD)
+    limit = max(1, height - 1)
+    row = 1
+    for index, label in enumerate(picker["labels"][:max(0, limit - row)]):
+        style = curses.A_REVERSE if index == picker["selected"] else 0
+        draw_line(screen, row, label, 0, width, style)
+        row += 1
+    if picker["preview"] and row < limit:
+        draw_line(screen, row, "── Preview ──", 0, width, curses.A_DIM)
+        row += 1
+    for index, text in enumerate(picker["preview"][:max(0, limit - row)]):
+        style = curses.A_BOLD if index == picker["preview_row"] else 0
+        draw_line(screen, row + index, text, 0, width, style)
+    if height > 1:
+        draw_line(screen, height - 1, picker["hint"], 0, width, curses.A_DIM)
+    screen.move(0, min(cells, width - 1))
+
+
 def run(screen, editor):
     curses.set_escdelay(25)
     # In cbreak mode the line discipline can consume Ctrl-V as literal-next.
@@ -109,7 +134,7 @@ def run(screen, editor):
     termios.tcsetattr(terminal, termios.TCSANOW, settings)
     curses.def_prog_mode()
     screen.keypad(True)
-    screen.timeout(150)
+    screen.timeout(50)
     colors = {}
     if curses.has_colors():
         try:
@@ -189,6 +214,9 @@ def run(screen, editor):
             screen.move(height - 1, min(prompt_width, width - 1))
         else:
             screen.move(row - viewport.top, cells - viewport.left)
+        if state.get("picker") is not None:
+            screen.erase()
+            draw_picker(screen, state["picker"], height, width)
         screen.refresh()
         try:
             key = key_event(screen.get_wch())

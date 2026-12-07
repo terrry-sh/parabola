@@ -9,6 +9,7 @@ description = "A terminal-first editor with Neovim-style editing"
 requires-python = ">=3.12"
 dependencies = [
     "msgpack>=1.1",
+    "pathspec>=0.12.1,<2",
     "regex>=2025.7.34",
     "ruff>=0.11",
     "tree-sitter>=0.25,<0.27",

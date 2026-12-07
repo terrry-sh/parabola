@@ -51,3 +51,12 @@ Use Parabola's own methods and events over MessagePack-RPC on a local Unix-domai
 | Search and multicursor | Search for the word under the cursor with `*`/`#`. Add `zqn` to mark matches from the current search for simultaneous editing. | Use 0.12.7 for word search and the pinned 0.13 build for match placement and grouped undo. |
 | Delivery | Run checks on macOS and Linux and smoke-test the built wheel in a clean Python environment. | Run pytest and lint, build and install the wheel, and check the installed CLI and native extension before pushing. |
 | Multi-file editing | Open and switch buffers without losing edits, cursor state, or undo history. Protect hidden changes on quit and keep cross-file definition jumps in the same session. | Exercise switching, save failures, quit protection, and cross-file navigation through the editor, TUI, and headless entry points. |
+
+## 5. Make the terminal a Python daily driver
+
+- Give each session a fixed navigation root. Open the file picker on directory launch. Provide file, buffer, and project search pickers with shared keys and non-mutating previews. Keep stock Space as a motion and use configurable backslash-leader bindings by default.
+- Walk the project in Python with Git ignore rules, hiding dotfiles by default. Search literal text by default with a regex toggle, and search unsaved in-scope buffers in place of their disk contents. Debounce content search and discard results from obsolete queries.
+- Keep ty and Ruff running per language workspace and synchronize hidden buffers. Give ty the project's configuration and Python environment. Make Ruff formatting and fixes on save separate TOML opt-ins.
+- Reload clean buffers after external edits, preserving the view position where possible. Reject ordinary writes on conflict, and use `:e!` or `:w!` to resolve conflicts explicitly. A reload starts a fresh undo history; a deleted file stays visible.
+
+**Done when:** In a Python project, you can find files and text, jump to a definition, switch between unsaved buffers, and save safely in the terminal. GUI work, broad Vim parity, large-file performance, a symbol picker, a references panel, and multi-file rename are later work.

@@ -4,14 +4,16 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 from urllib.parse import unquote, urlparse
 
 from .languages import LANGUAGES, resolve_server
+from .project import navigation_root
 
 
 def utf_units(text, encoding):
@@ -44,31 +46,76 @@ def document_offset(document, position, encoding):
     return document.line_end(row)
 
 
-def workspace_root(path, language):
+def workspace_root(path, language, root=None):
+    if language == "python":
+        root = root if root is not None and path.is_relative_to(root) else navigation_root(path)
+        return next((parent for parent in path.parents if parent.is_relative_to(root)
+                     and (parent / "pyproject.toml").is_file()), root)
     markers = {
-        "python": ("pyproject.toml", "setup.py", "pyrightconfig.json"),
         "rust": ("Cargo.toml",),
         "markdown": (".marksman.toml",),
     }.get(language, ())
     return next((parent for parent in path.parents if any((parent / marker).exists()
-                for marker in (*markers, ".git"))), path.parent)
+                 for marker in (*markers, ".git"))), path.parent)
+
+
+def ruff_save_text(document, path, root, config):
+    command = resolve_server("ruff", {})
+    if command is None:
+        raise ValueError("Ruff is unavailable for save hooks")
+    text = document.text + document.final_ending
+    actions = []
+    if config.python_fix_on_save:
+        actions.append(("check", "--fix-only", "--no-unsafe-fixes"))
+    if config.python_format_on_save:
+        actions.append(("format",))
+    root = workspace_root(path, "python", root)
+    for action in actions:
+        try:
+            result = subprocess.run(
+                [command[0], *action, "--stdin-filename", str(path), "-"],
+                input=text.encode("utf-8"), capture_output=True, cwd=root,
+                check=False, timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError(f"Ruff {action[0]} timed out") from None
+        if result.returncode:
+            raise ValueError(result.stderr.decode("utf-8", errors="replace").strip()
+                             or f"Ruff {action[0]} failed")
+        text = result.stdout.decode("utf-8")
+    # The document's final newline policy is handled by save().
+    trailing = "\r\n" if text.endswith("\r\n") else "\n" if text.endswith("\n") else ""
+    return text[:-len(trailing)] if trailing else text
+
+
+@dataclass
+class SyncedDocument:
+    text: str
+    version: int
+    diagnostics: list = field(default_factory=list)
 
 
 class LanguageServer:
     def __init__(self, name, command, root):
         self.name = name
+        env = os.environ.copy()
+        active = env.get("VIRTUAL_ENV")
+        if name == "ty" and active:
+            active = Path(active).resolve()
+            if active == Path(sys.prefix).resolve() and active != (root / ".venv").resolve():
+                env.pop("VIRTUAL_ENV")
         self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
         self.inbox = SimpleQueue()
         self.callbacks = {}
         self.next_id = 1
         self.capabilities = None
         self.encoding = "utf-16"
-        self.diagnostics = []
-        self.sent_text = None
+        self.documents = {}
+        self.pending_saves = set()
         self.version = 0
         Thread(target=self._read, daemon=True).start()
-        self.request("initialize", {
+        initialize = {
             "processId": os.getpid(),
             "rootUri": root.as_uri(),
             "workspaceFolders": [{"uri": root.as_uri(), "name": root.name}],
@@ -79,7 +126,12 @@ class LanguageServer:
                     "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
                 },
             },
-        }, self._initialize)
+        }
+        try:
+            self.request("initialize", initialize, self._initialize)
+        except OSError:
+            self.close()
+            raise
 
     def _read(self):
         stream = self.process.stdout
@@ -119,7 +171,7 @@ class LanguageServer:
         self.encoding = self.capabilities.get("positionEncoding", "utf-16")
         self.notify("initialized", {})
 
-    def poll(self, uri, report):
+    def poll(self, report):
         while not self.process.stdin.closed:
             try:
                 message = self.inbox.get_nowait()
@@ -128,10 +180,11 @@ class LanguageServer:
             method = message.get("method")
             if method is not None:
                 params = message.get("params", {})
-                if method == "textDocument/publishDiagnostics" and params["uri"] == uri:
+                if method == "textDocument/publishDiagnostics":
+                    document = self.documents.get(params["uri"])
                     version = params.get("version")
-                    if version is None or version == self.version:
-                        self.diagnostics = params["diagnostics"]
+                    if document is not None and (version is None or version == document.version):
+                        document.diagnostics = params["diagnostics"]
                 if "id" in message:
                     identifier = message["id"]
                     if method == "workspace/configuration":
@@ -148,10 +201,11 @@ class LanguageServer:
                     callback(message.get("result"))
 
     def sync(self, language, uri, text):
-        if self.capabilities is None or text == self.sent_text:
+        previous = self.documents.get(uri)
+        if self.capabilities is None or (previous is not None and text == previous.text):
             return
         self.version += 1
-        if self.sent_text is None:
+        if previous is None:
             self.notify("textDocument/didOpen", {"textDocument": {
                 "uri": uri, "languageId": language, "version": self.version, "text": text,
             }})
@@ -160,7 +214,7 @@ class LanguageServer:
             sync_kind = settings.get("change", 0) if isinstance(settings, dict) else settings
             change = {"text": text}
             if sync_kind == 2:
-                old_lines = self.sent_text.split("\n")
+                old_lines = previous.text.split("\n")
                 change["range"] = {
                     "start": {"line": 0, "character": 0},
                     "end": {"line": len(old_lines) - 1,
@@ -170,17 +224,31 @@ class LanguageServer:
                 self.notify("textDocument/didChange", {
                     "textDocument": {"uri": uri, "version": self.version}, "contentChanges": [change],
                 })
-            self.diagnostics = []
-        self.sent_text = text
+        self.documents[uri] = SyncedDocument(text, self.version)
+        if uri in self.pending_saves:
+            self.save(uri)
+
+    def diagnostics(self, uri):
+        document = self.documents.get(uri)
+        return document.diagnostics if document is not None else []
 
     def save(self, uri):
+        if uri not in self.documents:
+            self.pending_saves.add(uri)
+            return
+        self.pending_saves.discard(uri)
         settings = (self.capabilities or {}).get("textDocumentSync", {})
         save = settings.get("save") if isinstance(settings, dict) else None
         if save:
             params = {"textDocument": {"uri": uri}}
             if isinstance(save, dict) and save.get("includeText"):
-                params["text"] = self.sent_text
+                params["text"] = self.documents[uri].text
             self.notify("textDocument/didSave", params)
+
+    def forget(self, uri):
+        self.pending_saves.discard(uri)
+        if self.documents.pop(uri, None) is not None:
+            self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
 
     def close(self):
         try:
@@ -202,70 +270,124 @@ class Choice:
     apply: Callable[[], None]
 
 
-class LanguageServices:
-    def __init__(self, editor, language):
+class LanguageWorkspaces:
+    def __init__(self, editor):
         self.editor = editor
-        self.language = language
-        path = editor.document.path.resolve()
-        self.uri = path.as_uri()
-        self.servers = []
-        self.missing = []
-        self.choices = []
-        self.changed = -1
-        root = workspace_root(path, language)
-        for name in editor.config.language_servers.get(language, LANGUAGES[language].servers):
-            command = resolve_server(name, editor.config.server_commands)
-            if command is None:
-                self.missing.append(name)
+        self.servers = {}
+        self.documents = {}
+
+    def attach(self, buffer, language):
+        root = workspace_root(buffer.path_key, language, self.editor.root)
+        services = LanguageServices(self.editor, buffer, language)
+        self.documents[buffer.number] = services
+        for name in dict.fromkeys(self.editor.config.language_servers.get(language, LANGUAGES[language].servers)):
+            key = root, name
+            if key not in self.servers:
+                command = resolve_server(name, self.editor.config.server_commands)
+                if command is None:
+                    self.servers[key] = name
+                else:
+                    try:
+                        self.servers[key] = LanguageServer(name, command, root)
+                    except OSError as error:
+                        self.servers[key] = f"{name} ({error})"
+            server = self.servers[key]
+            if isinstance(server, str):
+                services.missing.append(server)
+            else:
+                services.servers.append(server)
+
+    def detach(self, number):
+        services = self.documents.pop(number, None)
+        if services is None:
+            return
+        for server in services.servers[:]:
+            try:
+                server.forget(services.uri)
+            except OSError as error:
+                self.fail(server, error)
+
+    def fail(self, server, error):
+        key = next(key for key, value in self.servers.items() if value is server)
+        message = f"{server.name} ({error})"
+        self.servers[key] = message
+        for services in self.documents.values():
+            if server in services.servers:
+                services.servers.remove(server)
+                services.missing.append(message)
+        server.close()
+        self.editor.status = message
+
+    def poll(self):
+        self.sync()
+        for server in tuple(self.servers.values()):
+            if isinstance(server, str):
                 continue
             try:
-                self.servers.append(LanguageServer(name, command, root))
+                if server.process.poll() is not None:
+                    raise OSError("process exited")
+                server.poll(self.report)
             except OSError as error:
-                self.missing.append(f"{name} ({error})")
+                self.fail(server, error)
+        self.sync()
+
+    def sync(self):
+        for services in self.documents.values():
+            for server in services.servers[:]:
+                try:
+                    server.sync(services.language, services.uri, services.text())
+                except OSError as error:
+                    self.fail(server, error)
 
     def report(self, status):
         self.editor.status = status
 
-    def poll(self):
-        if self.editor.services is not self:
-            return
-        document = self.editor.document
-        if self.changed != document.change_count:
-            self.text = document.text
-            self.changed = document.change_count
-            self.choices = []
-        for server in self.servers[:]:
-            try:
-                server.poll(self.uri, self.report)
-                if server not in self.servers:
-                    continue
-                if server.process.poll() is not None:
-                    raise OSError("process exited")
-                server.sync(self.language, self.uri, self.text)
-            except OSError as error:
-                self.missing.append(f"{server.name} ({error})")
-                self.servers.remove(server)
-                server.close()
-
     def close(self):
-        for server in self.servers:
-            server.close()
+        for server in self.servers.values():
+            if not isinstance(server, str):
+                server.close()
         self.servers.clear()
 
+
+class LanguageServices:
+    def __init__(self, editor, buffer, language):
+        self.editor = editor
+        self.buffer = buffer
+        self.language = language
+        self.uri = buffer.path_key.as_uri()
+        self.servers = []
+        self.missing = []
+        self.choices = []
+        self.revision = None
+        self.sent_text = ""
+        self.activation = 0
+
+    def report(self, status):
+        self.editor.status = status
+
+    def text(self):
+        document = self.buffer.document
+        revision = document, document.change_count
+        if self.revision != revision:
+            self.sent_text = document.text
+            self.revision = revision
+            self.choices = []
+        return self.sent_text
+
     def save(self):
-        self.poll()
-        for server in self.servers:
+        self.editor.workspaces.sync()
+        for server in self.servers[:]:
             try:
                 server.save(self.uri)
             except OSError as error:
-                self.report(str(error))
+                self.editor.workspaces.fail(server, error)
 
     @property
     def diagnostics(self):
-        return [(server, item) for server in self.servers for item in server.diagnostics]
+        return [(server, item) for server in self.servers for item in server.diagnostics(self.uri)]
 
     def command(self, command):
-        self.poll()
+        self.editor.workspaces.poll()
         if self.editor.services is not self:
             return
         if command == "servers":
@@ -324,15 +446,17 @@ class LanguageServices:
             params["range"] = {"start": {"line": row, "character": 0},
                                "end": {"line": row, "character": utf_units(line, server.encoding)}}
             params["context"] = {"only": ["quickfix"], "diagnostics": [
-                item for item in server.diagnostics
+                item for item in server.diagnostics(self.uri)
                 if item["range"]["start"]["line"] <= row <= item["range"]["end"]["line"]
             ]}
-        revision = self.editor.document.change_count
+        revision = doc, doc.change_count
+        activation = self.activation
 
         def complete_request(result):
-            if self.editor.services is not self:
+            if self.editor.services is not self or self.activation != activation or self.editor.picker is not None:
                 return
-            if revision != self.editor.document.change_count or self.editor.mode != "normal":
+            current = self.editor.document
+            if revision != (current, current.change_count) or self.editor.mode != "normal":
                 self.report("Document changed; run the language command again")
                 return
             try:

@@ -1,20 +1,23 @@
 """The editing session shared by the terminal and other clients."""
 
 from bisect import bisect_left, bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 from pathlib import Path
 from shlex import split
+from time import monotonic
 
 import regex
 
 from .block import Rectangle, cell_bounds, insertion_at, line_width, slice_cells
 from .config import Config
-from .document import GRAPHEME, Document, TrackedPosition, cell_width
+from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_state
 from .input import Command, InputEngine
 from .languages import LANGUAGES, Highlighting, detect
-from .lsp import LanguageServices
+from .lsp import LanguageWorkspaces, ruff_save_text
+from .project import PICKER_COMMANDS, Picker, navigation_root
 
 KEYWORD = regex.compile(r"\w")
 EMOJI = regex.compile(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]")
@@ -113,25 +116,37 @@ class MacroPlayback:
 
 
 @dataclass
-class Buffer:
-    number: int
-    document: Document
-    path_key: Path | None
+class BufferView:
     cursor: int = 0
     goal_column: int | float | None = None
     extra_cursors: list[Caret] = field(default_factory=list)
     follow_cursors: bool = False
     previous_cursors: tuple[TrackedPosition, list[Caret]] | None = None
+    visual_anchor: int | None = None
+    mode: str = "normal"
+
+
+@dataclass
+class Buffer:
+    number: int
+    document: Document
+    path_key: Path | None
+    view: BufferView = field(default_factory=BufferView)
+    external_notice: str = ""
 
 
 class Editor:
-    def __init__(self, document=None, config=None, *, enable_languages=False):
+    def __init__(self, document=None, config=None, *, enable_languages=False, root=None):
         self._buffers: dict[int, Buffer] = {}
         self._next_buffer = 1
         self._buffer = self._add_buffer(document if document is not None else Document())
         self._alternate_buffer = None
         self.config = config if config is not None else Config()
-        self.input = InputEngine()
+        self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
+        self.picker = None
+        self._picker_future = None
+        self._picker_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parabola-picker")
+        self.input = InputEngine(self.config.leader, {key: name for name, key in self.config.picker_keys.items()})
         self.mode = "normal"
         self.cursor = 0
         self.visual_anchor = None
@@ -162,6 +177,8 @@ class Editor:
         self.last_macro = ""
         self.playback = None
         self.enable_languages = enable_languages
+        self.workspaces = LanguageWorkspaces(self)
+        self._disk_poll = 0.0
         self.language = None
         self.highlighting = None
         self.services = None
@@ -183,19 +200,33 @@ class Editor:
     def _setup_language(self):
         if not self.enable_languages:
             return
+        self._attach_language(self._buffer)
         self.language = detect(self.document.path, self.document.line(0))
         self.highlighting = Highlighting(self.language) if self.language else None
-        if self.language and self.document.path is not None:
-            self.services = LanguageServices(self, self.language)
+        self.services = self.workspaces.documents.get(self._buffer.number)
 
-    def open_path(self, path, *, activate=True):
+    def _attach_language(self, buffer):
+        if not self.enable_languages or buffer.path_key is None:
+            return
+        language = detect(buffer.document.path, buffer.document.line(0))
+        services = self.workspaces.documents.get(buffer.number)
+        if services is not None and services.language != language:
+            self.workspaces.detach(buffer.number)
+            services = None
+        if services is None and language is not None:
+            self.workspaces.attach(buffer, language)
+
+    def open_path(self, path, *, activate=True, must_exist=False):
         path = Path(path).expanduser()
         path_key = path.resolve()
         buffer = next((buffer for buffer in self._buffers.values() if buffer.path_key == path_key), None)
         if buffer is None:
-            buffer = self._add_buffer(Document.open(path), path_key)
-        if activate:
+            buffer = self._add_buffer(Document.open(path, must_exist=must_exist), path_key)
+        if activate and buffer is not self._buffer:
             self._activate_buffer(buffer)
+        else:
+            self._check_external(buffer)
+            self._attach_language(buffer)
 
     def _activate_buffer(self, target):
         if target is self._buffer:
@@ -203,22 +234,24 @@ class Editor:
         if self.mode == "insert":
             self._run(Command("finish_insert"))
         current = self._buffer
-        current.cursor, current.goal_column = self.cursor, self.goal_column
-        current.extra_cursors, current.previous_cursors = self.extra_cursors, self.previous_cursors
-        current.follow_cursors = self.follow_cursors
-        self.close()
-        self.services = None
+        current.view = BufferView(self.cursor, self.goal_column, self.extra_cursors, self.follow_cursors,
+                                  self.previous_cursors, self.visual_anchor, self.mode)
+        if self.services is not None:
+            self.services.activation += 1
+            self.services.choices = []
+        self._check_external(target)
         self._buffer = target
         self._alternate_buffer = current.number
-        self.cursor = self._normal_position(target.cursor)
-        self.goal_column = target.goal_column
-        self.extra_cursors, self.previous_cursors = target.extra_cursors, target.previous_cursors
-        self.follow_cursors = target.follow_cursors
+        view = target.view
+        self.cursor = self._normal_position(view.cursor)
+        self.goal_column = view.goal_column
+        self.extra_cursors, self.previous_cursors = view.extra_cursors, view.previous_cursors
+        self.follow_cursors = view.follow_cursors
         self.cursor_insert = False
-        self.visual_anchor = None
+        self.visual_anchor = view.visual_anchor
         self.block_replay = None
         self.block_insert = None
-        self.mode = "normal"
+        self.mode = view.mode
         self.insert_repeat = None
         self.input.reset()
         self.prompt = ""
@@ -240,12 +273,13 @@ class Editor:
         else:
             self._cycle_buffers(1)
         del self._buffers[buffer.number]
+        self.workspaces.detach(buffer.number)
         if self._alternate_buffer == buffer.number:
             self._alternate_buffer = None
         document = buffer.document
-        self._release_buffer_carets(document, buffer.extra_cursors)
-        if buffer.previous_cursors is not None:
-            position, carets = buffer.previous_cursors
+        self._release_buffer_carets(document, buffer.view.extra_cursors)
+        if buffer.view.previous_cursors is not None:
+            position, carets = buffer.view.previous_cursors
             document.release(position)
             self._release_buffer_carets(document, carets)
 
@@ -257,12 +291,69 @@ class Editor:
                 document.release(caret.insert_start)
 
     def close(self):
-        if self.services is not None:
-            self.services.close()
+        if self.picker is not None:
+            self.picker.close()
+        self._picker_worker.shutdown(wait=False, cancel_futures=True)
+        self.workspaces.close()
 
     def poll(self):
-        if self.services is not None:
-            self.services.poll()
+        now = monotonic()
+        if now >= self._disk_poll:
+            self._disk_poll = now + 0.25
+            for buffer in self._buffers.values():
+                self._check_external(buffer)
+        if self.picker is not None:
+            self.picker.poll()
+        self.workspaces.poll()
+
+    def _check_external(self, buffer):
+        document = buffer.document
+        if document.path is None:
+            return
+        try:
+            version = disk_state(document.path)
+            if version == document.disk_version:
+                buffer.external_notice = ""
+                return
+            if version is None:
+                buffer.external_notice = f"{document.path} is missing (use :w! to recreate)"
+            elif document.dirty:
+                buffer.external_notice = f"{document.path} changed on disk (use :e! or :w!)"
+            elif buffer is not self._buffer or self.mode != "insert":
+                self._reload(buffer)
+        except (OSError, ValueError) as error:
+            buffer.external_notice = str(error)
+
+    def _reload(self, buffer):
+        old = buffer.document
+        if old.path is None:
+            raise ValueError("no file name")
+        document = Document.open(old.path, must_exist=True)
+        active = buffer is self._buffer
+        if active and self.mode == "insert":
+            self._run(Command("finish_insert"))
+        row, column = old.coordinates(self.cursor if active else buffer.view.cursor)
+        cursor = document.offset(min(row, document.line_count - 1), column)
+        buffer.document = document
+        buffer.external_notice = ""
+        buffer.view = BufferView(cursor=cursor)
+        if active:
+            self.cursor = self._normal_position(cursor)
+            self.goal_column = self.visual_anchor = self.previous_cursors = None
+            self.extra_cursors = []
+            self.follow_cursors = self.cursor_insert = False
+            self.block_insert = self.block_replay = None
+            self.mode = "normal"
+            self.input.reset()
+            self._setup_language()
+            self.status = f"{document.path} reloaded"
+        else:
+            self._attach_language(buffer)
+        if self.picker is not None:
+            if self.picker.kind == "project-search":
+                self.picker.refresh()
+            else:
+                self.picker.preview = None
 
     @property
     def tab_width(self):
@@ -275,6 +366,9 @@ class Editor:
         if self.closed:
             return
         self.status = ""
+        if self.picker is not None:
+            self.picker.feed(key)
+            return
         if self.prompt:
             if typed and self.recording_register:
                 self.recorded_keys.append(key)
@@ -298,7 +392,8 @@ class Editor:
         keeps_visual_column = self.visual_anchor is not None and command.name in {
             "visual_char", "visual_line", "visual_block", "visual_edit", "visual_swap",
         }
-        if command.motion not in {"j", "k", "gg", "G", "next_line"} and not keeps_visual_column:
+        if (command.motion not in {"j", "k", "gg", "G", "next_line"}
+                and command.name != "picker" and not keeps_visual_column):
             self.goal_column = None
         if self._should_cascade(command):
             self._cascade(command)
@@ -590,9 +685,9 @@ class Editor:
         try:
             if command in {"q", "q!", "quit", "quit!"}:
                 self._quit(force=command.endswith("!"))
-            elif command in {"w", "write", "wq", "x"}:
-                self._write_buffer(self._buffer)
-                if command in {"wq", "x"}:
+            elif command in {"w", "w!", "write", "write!", "wq", "wq!", "x", "x!"}:
+                self._write_buffer(self._buffer, force=command.endswith("!"))
+                if command.rstrip("!") in {"wq", "x"}:
                     self._quit()
             elif command in {"wa", "wall", "wqa"}:
                 for buffer in list(self._buffers.values()):
@@ -602,6 +697,8 @@ class Editor:
                     self._quit()
             elif self._buffer_command(command):
                 return
+            elif command in PICKER_COMMANDS:
+                self._picker(Command("picker", text=command))
             elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
                 if self.services is None:
                     self.status = "No language server configured for this file"
@@ -612,12 +709,75 @@ class Editor:
         except (OSError, ValueError) as error:
             self._stop_playback(str(error))
 
-    def _write_buffer(self, buffer):
+    def _picker(self, command):
+        if self.picker is not None:
+            self.picker.close()
+        self.picker = Picker(command.text, self)
+
+    def _open_result(self, result):
+        try:
+            if result.buffer is not None:
+                self._activate_buffer(self._buffers[result.buffer])
+            else:
+                self.open_path(result.path, must_exist=True)
+            if result.row is not None:
+                row = min(result.row, self.document.line_count - 1)
+                self.cursor = self._normal_position(self.document.offset(row, result.column))
+                self.goal_column = None
+        except (OSError, ValueError) as error:
+            self.status = str(error)
+
+    def _write_buffer(self, buffer, *, force=False):
         document = buffer.document
-        document.save(insert_final_newline=self.config.insert_final_newline)
+        if document.path is None:
+            raise ValueError("no file name")
+        if not force:
+            document.check_disk(document.path)
+        text = self._text_for_save(buffer, buffer.path_key)
+        document.save(insert_final_newline=self.config.insert_final_newline, force=force, text=text)
+        self._apply_saved_text(buffer, text)
+        buffer.external_notice = ""
         self.status = f"{document.path} written"
-        if buffer is self._buffer and self.services is not None:
-            self.services.save()
+        services = self.workspaces.documents.get(buffer.number)
+        if services is not None:
+            services.save()
+
+    def _text_for_save(self, buffer, path):
+        if (self.config.python_fix_on_save or self.config.python_format_on_save) and detect(
+            path, buffer.document.line(0)
+        ) == "python":
+            return ruff_save_text(buffer.document, path, self.root, self.config)
+        return None
+
+    def _apply_saved_text(self, buffer, text):
+        document = buffer.document
+        if text is None:
+            return
+        old = document.text
+        if text == old:
+            return
+        start = 0
+        for before, after in zip(old, text):
+            if before != after:
+                break
+            start += 1
+        old_end, new_end = len(old), len(text)
+        while old_end > start and new_end > start and old[old_end - 1] == text[new_end - 1]:
+            old_end -= 1
+            new_end -= 1
+        active = buffer is self._buffer
+        cursor = self.cursor if active else buffer.view.cursor
+        row, column = document.coordinates(cursor)
+        document.begin(cursor)
+        document.replace(start, old_end, text[start:new_end])
+        cursor = document.offset(min(row, document.line_count - 1), column)
+        if active:
+            self.cursor = self._normal_position(cursor)
+            cursor = self.cursor
+        else:
+            buffer.view.cursor = cursor
+        document.commit(cursor)
+        document.mark_saved()
 
     def _quit(self, *, force=False):
         if not force:
@@ -632,7 +792,9 @@ class Editor:
         if not parts:
             return False
         name, argument = parts[0], parts[1] if len(parts) == 2 else ""
-        if name in {"e", "edit"}:
+        if command in {"e!", "edit!"}:
+            self._reload(self._buffer)
+        elif name in {"e", "edit"}:
             if not argument:
                 raise ValueError("Usage: :edit <path>")
             self.open_path(self._command_path(argument))
@@ -673,7 +835,11 @@ class Editor:
         key = path.resolve()
         if any(buffer.path_key == key for buffer in self._buffers.values()):
             raise ValueError(f"{path} is already open in another buffer")
-        self.document.save(insert_final_newline=self.config.insert_final_newline, path=path)
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"{path} already exists")
+        text = self._text_for_save(self._buffer, key)
+        self.document.save(insert_final_newline=self.config.insert_final_newline, path=path, text=text)
+        self._apply_saved_text(self._buffer, text)
         self._buffer.path_key = key
         self.status = f"{path} written"
         self._setup_language()
@@ -1694,7 +1860,7 @@ class Editor:
             "recording": self.recording_register,
             "dirty": self.document.dirty,
             "path": str(self.document.path) if self.document.path is not None else "",
-            "status": self.status,
+            "status": self.status or self._buffer.external_notice,
             "prompt": self.prompt + self.prompt_text if self.prompt else "",
             "closed": self.closed,
             "tab_width": self.tab_width,
@@ -1702,6 +1868,7 @@ class Editor:
             "highlights": self.highlighting.visible(self.document, top, end) if self.highlighting else [],
             "diagnostics": len(self.services.diagnostics) if self.services else 0,
             "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
+            "picker": self.picker.view(height) if self.picker is not None else None,
         }
 
     def _view_cursors(self, top, end):
