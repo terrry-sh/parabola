@@ -13,14 +13,16 @@ uv run parabola notes.txt
 
 Run `parabola .` from a project to open its file picker (or `uv run parabola /path/to/project` from this checkout). A file launch opens the file directly and roots navigation at its nearest Git checkout or its parent directory.
 
+Press Space in Normal mode to show the leader menu, then press a listed key to open its picker. Escape closes the menu.
+
 | Default keys | Command | Action |
 | --- | --- | --- |
-| `\f` | `:files` | Find files under the navigation root |
-| `\b` | `:pick-buffer` | Switch between open buffers |
-| `\/` | `:project-search` | Find text across the project |
-| `\s` | `:symbols` | Browse symbols in the current file |
-| `\S` | `:workspace-symbols` | Find symbols by name in the active language workspace |
-| `\r` | `:references` | Find usages of the symbol under the cursor |
+| `Space f` | `:files` | Find files under the navigation root |
+| `Space b` | `:pick-buffer` | Switch between open buffers |
+| `Space /` | `:project-search` | Find text across the project |
+| `Space s` | `:symbols` | Browse symbols in the current file |
+| `Space S` | `:workspace-symbols` | Find symbols by name in the active language workspace |
+| `Space r` | `:references` | Find usages of the symbol under the cursor |
 
 Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview, and press Enter to open or Escape to cancel. Project discovery honors nested `.gitignore` rules. Ctrl-D toggles dotfiles; Ctrl-R toggles regex search in the project search picker. Search defaults to literal text and uses unsaved in-project buffers in place of their disk contents. No `rg`, `fd`, or `fzf` installation is required.
 
@@ -49,7 +51,7 @@ The default config path is `$XDG_CONFIG_HOME/parabola/config.toml`, or `~/.confi
 ```toml
 [editor]
 insert-final-newline = false
-leader = " "  # Optional; bare Space normally moves right like l.
+leader = " "  # Default. Use "\\" for a backslash leader and Space to move right.
 
 [keybindings]
 files = "f"
@@ -63,6 +65,8 @@ references = "r"
 ## Language features
 
 Python, Rust, Markdown, YAML, TOML, and JSON have built-in Tree-sitter highlighting. Python uses bundled ty for type checking and code intelligence and Ruff for lint diagnostics, fixes, and formatting. The other built-in languages discover `rust-analyzer`, `marksman`, `yaml-language-server`, `taplo`, and `vscode-json-language-server` on `PATH`.
+
+Python highlighting uses [Helix's highlighter and queries](src/parabola/queries/helix/README.md). It distinguishes built-ins, parameters, types, and decorators, highlights expressions inside f-strings, and recognizes comment tags and regular expressions in supported `re` calls.
 
 Language servers stay running per workspace and receive edits from hidden buffers. Python can use a nearer `pyproject.toml` than the navigation root. To run Ruff on save, opt into either `format-on-save = true` or `fix-on-save = true` under `[language.python]`. Both default to off; when both are enabled, safe fixes run before formatting.
 
@@ -97,7 +101,7 @@ The headless instance accepts one UI connection at a time. Disconnecting leaves 
 | `parabola.view` | `[top, height]` | Document lines and render state for the requested viewport |
 | `parabola.key` | `[key]` | `{"closed": boolean}` after handling a key such as `w`, `<Esc>`, or `<CR>` |
 
-Rows and document columns are zero-based. View columns and highlight ranges count Unicode code points. When Visual mode is active, `parabola.view` also returns `selection`: an anchor, a `linewise` flag, and per-visible-row half-open spans (or `null` for an unselected row). For characterwise and linewise selections a span may include a position past the text to indicate a selected line ending. When `blockwise` is `true`, the spans are in display cells instead, and a `null` end means through that row's end of line. Clients pull view state to display changes.
+Rows and document columns are zero-based. View columns and highlight ranges count Unicode code points. If highlight ranges overlap, the first matching range takes precedence. When Visual mode is active, `parabola.view` also returns `selection`: an anchor, a `linewise` flag, and per-visible-row half-open spans (or `null` for an unselected row). For characterwise and linewise selections a span may include a position past the text to indicate a selected line ending. When `blockwise` is `true`, the spans are in display cells instead, and a `null` end means through that row's end of line. Clients pull view state to display changes.
 
 `extra_cursors` lists visible marked positions in document coordinates, including the primary position when marked. `cursor_count` counts all marks, and `follow` indicates whether relative Normal-mode motions are mirrored.
 

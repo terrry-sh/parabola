@@ -23,6 +23,79 @@ def test_bundled_highlighting(file, text, language, kind):
     assert any(style == kind and 0 <= start < end <= len(text) for start, end, style in spans)
 
 
+def test_python_highlights_definitions_annotations_decorators_and_keywords(tmp_path):
+    lines = [
+        '@app.route("/hello")',
+        "async def café(self, name: str, items: list[Item] | None = None) -> models.Response:",
+        "    if name is not None:",
+        '        raise ValueError("missing")',
+        "    return await self.render(True, ..., retry=False)",
+        "class Report(Base, models.Mixin): pass",
+        "type Alias = Report",
+        "match = False",
+        "match value:",
+        "    case None: pass",
+        "from pathlib import Path",
+        "MAX_RETRIES = 3  # TODO: validate",
+        r'pattern = re.compile(r"[a-z]\d+")',
+    ]
+    path = tmp_path / "syntax.py"
+    path.write_text("\n".join(lines))
+    editor = Editor(Document.open(path), Config(language_servers={"python": ()}), enable_languages=True)
+    try:
+        spans = editor.view(0, len(lines))["highlights"]
+        for row, text, expected in [
+            (0, "@", "decorator"), (0, "route", "decorator"), (0, "/hello", "string"),
+            (1, "async", "keyword"), (1, "café", "function"), (1, "str", "type"),
+            (1, "self", "builtin"), (1, "name", "parameter"),
+            (1, "list", "type"), (1, "Item", "type"), (1, "Response", "type"), (1, "None", "type"),
+            (2, "name", "parameter"), (2, "not", "keyword"), (2, "None", "literal"),
+            (3, "raise", "keyword"), (3, "ValueError", "type"),
+            (4, "await", "keyword"), (4, "True", "literal"), (4, "...", "punctuation"),
+            (4, "render", "method"), (4, "retry", "parameter"),
+            (5, "Report", "type"), (5, "Base", "type"), (5, "Mixin", "type"),
+            (6, "type", "keyword"), (6, "Alias", "type"),
+            (7, "match", "variable"), (7, "False", "literal"), (8, "match", "keyword"), (9, "case", "keyword"),
+            (10, "pathlib", "namespace"), (11, "MAX_RETRIES", "literal"), (11, "TODO", "annotation"),
+            (12, "[", "punctuation"), (12, "-", "operator"), (12, r"\d", "escape"), (12, "+", "operator"),
+        ]:
+            column = lines[row].index(text)
+            assert next((style for start, end, style in spans[row] if start <= column < end), None) == expected, text
+    finally:
+        editor.close()
+
+
+def test_python_f_strings_highlight_nested_expressions_and_keep_unicode_columns():
+    lines = [
+        'text = f"""界 {{literal}} {plain}',
+        r'hello {len(name) + 2!r:0{width}d} {"nested\n"}',
+        'last"""  # comment',
+    ]
+    document = Document("\r\n".join(lines), line_ending="\r\n")
+    highlighting = Highlighting("python")
+    spans = highlighting.visible(document, 0, len(lines))
+    for row, text, expected in [
+        (0, "界", "string"), (0, "{{", "escape"), (0, "literal", "string"),
+        (0, "{plain", "interpolation"), (0, "plain", "variable"),
+        (1, "hello", "string"), (1, "len", "builtin"), (1, "+", "operator"), (1, "2", "number"),
+        (1, "!r", "escape"), (1, "{width", "interpolation"), (1, "width", "variable"),
+        (1, "nested", "string"), (1, r"\n", "escape"),
+        (2, 'last', "string"), (2, "# comment", "comment"),
+    ]:
+        column = lines[row].index(text)
+        assert next((style for start, end, style in spans[row] if start <= column < end), None) == expected, text
+    for line, row_spans in zip(lines, spans, strict=True):
+        assert all(0 <= start < end <= len(line) for start, end, _ in row_spans)
+    assert highlighting.visible(document, 1, 2) == spans[1:2]
+
+    document.begin(0)
+    document.replace(0, len(document.rope), "result = False")
+    document.commit(0)
+    assert [9, 14, "literal"] in highlighting.visible(document, 0, 1)[0]
+    document.undo()
+    assert highlighting.visible(document, 1, 2) == spans[1:2]
+
+
 def test_bundled_ty_ruff_diagnostics_fixes_and_format(tmp_path):
     path = tmp_path / "example.py"
     path.write_text('import os\nx: int = "bad"\ny= 1\n')
@@ -147,7 +220,7 @@ def test_ty_symbol_and_reference_pickers_use_the_active_workspace(tmp_path):
             editor.feed(key)
         previous_cursor = editor.cursor
 
-        for key in ["\\", "S", *"workspace_match"]:
+        for key in [" ", "S", *"workspace_match"]:
             editor.feed(key)
         wait_for(editor, lambda: editor.picker.results)
         picker = editor.view(0, 24)["picker"]
@@ -156,7 +229,7 @@ def test_ty_symbol_and_reference_pickers_use_the_active_workspace(tmp_path):
         assert len(editor.view(0, 24)["buffers"]) == 2
         editor.feed("<Esc>")
 
-        for key in ["\\", "S", *"unsaved_name"]:
+        for key in [" ", "S", *"unsaved_name"]:
             editor.feed(key)
         wait_for(editor, lambda: editor.picker.results)
         assert "def unsaved_name():" in editor.view(0, 24)["picker"]["preview"]
@@ -165,13 +238,13 @@ def test_ty_symbol_and_reference_pickers_use_the_active_workspace(tmp_path):
         assert editor.document.path == target
         assert editor.document.coordinates(editor.cursor) == (2, 4)
 
-        for key in ["\\", "s", *"finish"]:
+        for key in [" ", "s", *"finish"]:
             editor.feed(key)
         wait_for(editor, lambda: editor.picker.results)
         assert editor.view(0, 24)["picker"]["labels"] == ["finish  function  :1"]
         editor.feed("<CR>")
         assert editor.document.coordinates(editor.cursor) == (0, 4)
-        for key in ["\\", "r", *"example.py"]:
+        for key in [" ", "r", *"example.py"]:
             editor.feed(key)
         wait_for(editor, lambda: editor.picker.results)
         picker = editor.view(0, 24)["picker"]

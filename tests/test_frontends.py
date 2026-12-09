@@ -64,6 +64,22 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
             return process.poll() is not None
 
         eventually(screen_drawn)
+        os.write(master, b" ")
+
+        def leader_drawn():
+            read_output()
+            return b"Space leader" in output and b"f  Files" in output
+
+        eventually(leader_drawn)
+        os.write(master, b"f")
+
+        def picker_drawn():
+            read_output()
+            return b"Files:" in output and b"second.txt" in output
+
+        eventually(picker_drawn)
+        os.write(master, b"\x1b")
+        output.clear()
         os.write(master, b":bn\r")
 
         def second_drawn():

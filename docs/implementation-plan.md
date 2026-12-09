@@ -54,7 +54,7 @@ Use Parabola's own methods and events over MessagePack-RPC on a local Unix-domai
 
 ## 5. Make the terminal a Python daily driver
 
-- Give each session a fixed navigation root. Open the file picker on directory launch. Provide file, buffer, and project search pickers with shared keys and non-mutating previews. Keep stock Space as a motion and use configurable backslash-leader bindings by default.
+- Give each session a fixed navigation root. Open the file picker on directory launch. Provide file, buffer, and project search pickers with shared keys and non-mutating previews. Use Space as the default Normal-mode leader and show the configured picker bindings when it is pressed.
 - Walk the project in Python with Git ignore rules, hiding dotfiles by default. Search literal text by default with a regex toggle, and search unsaved in-scope buffers in place of their disk contents. Debounce content search and discard results from obsolete queries.
 - Keep ty and Ruff running per language workspace and synchronize hidden buffers. Give ty the project's configuration and Python environment. Make Ruff formatting and fixes on save separate TOML opt-ins.
 - Reload clean buffers after external edits, preserving the view position where possible. Reject ordinary writes on conflict, and use `:e!` or `:w!` to resolve conflicts explicitly. A reload starts a fresh undo history; a deleted file stays visible.

@@ -126,6 +126,10 @@ def draw_picker(screen, picker, height, width):
     screen.move(0, min(cells, width - 1))
 
 
+def key_label(key):
+    return "Space" if key == " " else key
+
+
 def run(screen, editor):
     curses.set_escdelay(25)
     # In cbreak mode the line discipline can consume Ctrl-V and Ctrl-O.
@@ -138,7 +142,7 @@ def run(screen, editor):
     curses.def_prog_mode()
     screen.keypad(True)
     screen.timeout(50)
-    colors = {}
+    colors = {"operator": curses.A_DIM, "punctuation": curses.A_DIM, "namespace": curses.A_DIM}
     if curses.has_colors():
         try:
             curses.use_default_colors()
@@ -150,6 +154,13 @@ def run(screen, editor):
                 colors[style] = curses.color_pair(index)
         except curses.error:
             pass
+    for style, base in {
+        "literal": "number", "escape": "string", "interpolation": "keyword",
+        "function": "comment", "type": "number", "decorator": "keyword",
+        "builtin": "keyword", "annotation": "number",
+    }.items():
+        colors[style] = colors.get(base, 0) | curses.A_BOLD
+    colors.update({"parameter": colors.get("comment", 0), "member": curses.A_BOLD, "method": colors["function"]})
     viewport = Viewport()
     viewports = {}
     buffer = None
@@ -207,11 +218,17 @@ def run(screen, editor):
             mode = state["mode"].replace("-", " ").upper()
             draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
                       0, width, curses.A_REVERSE)
-        choices = state["choices"][:max(0, body - 1)]
-        for index, choice in enumerate(choices, 1):
-            draw_line(screen, body - len(choices) + index - 1, f"{index}. {choice}".ljust(width),
-                      0, width, curses.A_REVERSE)
-        draw_line(screen, height - 1, state["prompt"] or state["status"], 0, width)
+        leader = state.get("leader")
+        status = state["prompt"] or state["status"]
+        if leader is None:
+            options = [f"{index}. {choice}" for index, choice in enumerate(state["choices"], 1)]
+        else:
+            options = [f" {key_label(key)}  {title}" for key, title in leader["bindings"]]
+            status = f"{key_label(leader['key'])} leader  Esc cancel"
+        options = options[:max(0, body - 1)]
+        for row, option in enumerate(options, body - len(options)):
+            draw_line(screen, row, option.ljust(width), 0, width, curses.A_REVERSE)
+        draw_line(screen, height - 1, status, 0, width)
         if state["prompt"]:
             prompt_width = sum(count for _, count, _, _ in screen_cells(state["prompt"]))
             screen.move(height - 1, min(prompt_width, width - 1))

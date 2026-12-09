@@ -15,7 +15,6 @@ dependencies = [
     "tree-sitter>=0.25,<0.27",
     "tree-sitter-json>=0.24",
     "tree-sitter-markdown>=0.3",
-    "tree-sitter-python>=0.23",
     "tree-sitter-rust>=0.23",
     "tree-sitter-toml>=0.7",
     "tree-sitter-yaml>=0.7",

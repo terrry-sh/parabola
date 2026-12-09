@@ -38,8 +38,13 @@ def test_project_navigation_previews_and_searches_unsaved_buffers(tmp_path):
     try:
         assert editor.root == tmp_path.resolve()
         keys(editor, " ")
-        assert editor.view(0, 1)["cursor"] == [0, 1]
-        keys(editor, "\\", "f", *"target")
+        state = editor.view(0, 1)
+        assert state["cursor"] == [0, 0]
+        assert state["leader"]["key"] == " "
+        assert ("f", "Files") in state["leader"]["bindings"]
+        keys(editor, "<Esc>")
+        assert editor.view(0, 1)["leader"] is None
+        keys(editor, " ", "f", *"target")
         state = finished_picker(editor)
         assert state["labels"] == ["src/target.py"]
         assert state["preview"] == ["saved_value"]
@@ -47,7 +52,7 @@ def test_project_navigation_previews_and_searches_unsaved_buffers(tmp_path):
         assert editor.document.path == source
         keys(editor, "<CR>", "I", *"needle[1] # ", "<Esc>")
         editor.execute("b#")
-        keys(editor, "\\", "/", *"needle[1]")
+        keys(editor, " ", "/", *"needle[1]")
         state = finished_picker(editor)
         assert state["labels"] == ["src/source.py:1:1: needle[1]", "src/target.py:1:1: needle[1] # saved_value"]
         keys(editor, "<C-r>")
@@ -59,7 +64,7 @@ def test_project_navigation_previews_and_searches_unsaved_buffers(tmp_path):
         assert editor.view(0, 1)["cursor"] == [0, 0]
         assert editor.document.dirty
         assert target.read_text() == "saved_value\n"
-        keys(editor, "\\", "b", *"source")
+        keys(editor, " ", "b", *"source")
         picker = editor.view(0, 1)["picker"]
         assert picker["preview"] == ["needle[1]"]
         keys(editor, "<Esc>")
@@ -70,10 +75,14 @@ def test_project_navigation_previews_and_searches_unsaved_buffers(tmp_path):
 
 def test_configurable_leader_and_picker_key(tmp_path):
     path = tmp_path / "parabola.toml"
-    path.write_text('[editor]\nleader = " "\n[keybindings]\npick-buffer = "o"\n')
-    editor = Editor(config=Config.load(path))
+    path.write_text("[editor]\nleader = '\\'\n[keybindings]\npick-buffer = 'o'\n")
+    editor = Editor(Document("text"), config=Config.load(path))
     try:
-        keys(editor, " ", "o")
+        keys(editor, " ")
+        assert editor.view(0, 1)["cursor"] == [0, 1]
+        keys(editor, "\\")
+        assert ("o", "Buffers") in editor.view(0, 1)["leader"]["bindings"]
+        keys(editor, "o")
         assert editor.view(0, 1)["picker"]["title"] == "Buffers"
     finally:
         editor.close()

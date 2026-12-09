@@ -5,6 +5,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .input import DEFAULT_LEADER
 from .project import PICKER_COMMANDS
 
 
@@ -13,7 +14,7 @@ class Config:
     insert_final_newline: bool = True
     language_servers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     server_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    leader: str = "\\"
+    leader: str = DEFAULT_LEADER
     picker_keys: dict[str, str] = field(default_factory=lambda: PICKER_COMMANDS.copy())
     python_format_on_save: bool = False
     python_fix_on_save: bool = False
@@ -35,7 +36,7 @@ class Config:
             raise TypeError("editor.insert-final-newline must be true or false")
         languages = cls._lists(data, "language", "servers", allow_empty=True)
         commands = cls._lists(data, "language-server", "command", allow_empty=False)
-        leader = options.get("leader", "\\")
+        leader = options.get("leader", DEFAULT_LEADER)
         bindings = data.get("keybindings", {})
         if not isinstance(bindings, dict):
             raise TypeError("keybindings must be a TOML table")

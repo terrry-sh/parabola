@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+DEFAULT_LEADER = " "
+
 
 @dataclass(frozen=True)
 class Command:
@@ -44,7 +46,7 @@ VISUAL_EDITS = {
 
 
 class InputEngine:
-    def __init__(self, leader="\\", bindings=None):
+    def __init__(self, leader=DEFAULT_LEADER, bindings=None):
         self.leader = leader
         self.bindings = bindings or {}
         self.reset()

@@ -20,9 +20,7 @@ class LanguageDefaults:
 
 LANGUAGES = {
     "python": LanguageDefaults(
-        (".py", ".pyi", ".pyw"), 4, "#", ("ty", "ruff"),
-        '(comment) @comment (string) @string [(integer) (float)] @number '
-        '["def" "class" "import" "from" "return" "if" "else" "for" "while" "with"] @keyword',
+        (".py", ".pyi", ".pyw"), 4, "#", ("ty", "ruff"), "",
     ),
     "rust": LanguageDefaults(
         (".rs",), 4, "//", ("rust-analyzer",),
@@ -86,15 +84,24 @@ def resolve_server(name, configured):
 
 class Highlighting:
     def __init__(self, name):
+        self.name = name
+        self.revision = None
+        if name == "python":
+            return
         grammar = import_module("tree_sitter_" + name)
         language = Language(grammar.language())
         self.parser = Parser(language)
         self.query = Query(language, LANGUAGES[name].query)
-        self.name = name
-        self.revision = None
         self.spans = {}
 
     def visible(self, document, top, end):
+        if self.name == "python":
+            revision = document, document.change_count, top, end
+            if revision != self.revision:
+                self.spans = [[list(span) for span in row]
+                              for row in document.rope.python_highlights(top, end)]
+                self.revision = revision
+            return self.spans
         revision = document.change_count
         if revision != self.revision:
             self.spans = {}
@@ -103,12 +110,17 @@ class Highlighting:
                 source += b"\n"
             tree = self.parser.parse(source)
             cursor = QueryCursor(self.query)
+            line_byte_lengths = {}
             for style, nodes in cursor.captures(tree.root_node).items():
                 for node in nodes:
                     first, last = node.start_point.row, node.end_point.row
                     for row in range(first, min(last + 1, document.line_count)):
                         start = node.start_point.column if row == first else 0
-                        stop = node.end_point.column if row == last else len(document.line(row).encode())
+                        if row not in line_byte_lengths:
+                            line_byte_lengths[row] = len(document.line(row).encode())
+                        stop = line_byte_lengths[row]
+                        if row == last:
+                            stop = min(stop, node.end_point.column)
                         if start < stop:
                             self.spans.setdefault(row, []).append([
                                 document.byte_offset(row, start) - document.line_start(row),

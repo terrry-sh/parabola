@@ -1,9 +1,16 @@
 use pyo3::exceptions::PyIndexError;
 use pyo3::prelude::*;
 use ropey::Rope;
+use tree_house::Syntax;
+use tree_house_bindings::InputEdit;
+
+mod python_highlight;
 
 #[pyclass(name = "Rope", module = "parabola._rope")]
-struct Text(Rope);
+struct Text {
+    rope: Rope,
+    python_syntax: Option<Result<Syntax, tree_house::Error>>,
+}
 
 fn index_error(error: ropey::Error) -> PyErr {
     PyIndexError::new_err(error.to_string())
@@ -13,55 +20,93 @@ fn index_error(error: ropey::Error) -> PyErr {
 impl Text {
     #[new]
     fn new(text: &str) -> Self {
-        Self(Rope::from_str(text))
+        Self {
+            rope: Rope::from_str(text),
+            python_syntax: None,
+        }
     }
 
     fn __len__(&self) -> usize {
-        self.0.len_chars()
+        self.rope.len_chars()
     }
 
     fn __str__(&self) -> String {
-        self.0.to_string()
+        self.rope.to_string()
     }
 
     fn line_count(&self) -> usize {
-        self.0.len_lines()
+        self.rope.len_lines()
     }
 
     fn line(&self, index: usize) -> PyResult<String> {
-        self.0
+        self.rope
             .get_line(index)
             .map(|line| line.to_string())
             .ok_or_else(|| PyIndexError::new_err("line outside document"))
     }
 
     fn slice(&self, start: usize, end: usize) -> PyResult<String> {
-        self.0
+        self.rope
             .get_slice(start..end)
             .map(|slice| slice.to_string())
             .ok_or_else(|| PyIndexError::new_err("range outside document"))
     }
 
     fn replace(&mut self, start: usize, end: usize, text: &str) -> PyResult<()> {
-        self.0.try_remove(start..end).map_err(index_error)?;
-        self.0.insert(start, text);
+        let positions = (matches!(self.python_syntax, Some(Ok(_)))
+            && start <= end
+            && end <= self.rope.len_chars())
+        .then(|| {
+            (
+                python_highlight::byte_point(&self.rope, start),
+                python_highlight::byte_point(&self.rope, end),
+            )
+        });
+        self.rope.try_remove(start..end).map_err(index_error)?;
+        self.rope.insert(start, text);
+        if let (
+            Some(Ok(mut syntax)),
+            Some(((start_byte, start_point), (old_end_byte, old_end_point))),
+        ) = (self.python_syntax.take(), positions)
+        {
+            let (new_end_byte, new_end_point) =
+                python_highlight::byte_point(&self.rope, start + text.chars().count());
+            let edit = InputEdit {
+                start_byte,
+                old_end_byte,
+                new_end_byte,
+                start_point,
+                old_end_point,
+                new_end_point,
+            };
+            self.python_syntax =
+                Some(python_highlight::update(&mut syntax, &self.rope, edit).map(|()| syntax));
+        }
         Ok(())
     }
 
+    fn python_highlights(&mut self, top: usize, end: usize) -> PyResult<python_highlight::Spans> {
+        let end = end.min(self.rope.len_lines());
+        if top >= end {
+            return Ok(Vec::new());
+        }
+        python_highlight::visible(&mut self.python_syntax, &self.rope, top, end)
+    }
+
     fn char_to_byte(&self, index: usize) -> PyResult<usize> {
-        self.0.try_char_to_byte(index).map_err(index_error)
+        self.rope.try_char_to_byte(index).map_err(index_error)
     }
 
     fn byte_to_char(&self, index: usize) -> PyResult<usize> {
-        self.0.try_byte_to_char(index).map_err(index_error)
+        self.rope.try_byte_to_char(index).map_err(index_error)
     }
 
     fn char_to_line(&self, index: usize) -> PyResult<usize> {
-        self.0.try_char_to_line(index).map_err(index_error)
+        self.rope.try_char_to_line(index).map_err(index_error)
     }
 
     fn line_to_char(&self, index: usize) -> PyResult<usize> {
-        self.0.try_line_to_char(index).map_err(index_error)
+        self.rope.try_line_to_char(index).map_err(index_error)
     }
 }
 

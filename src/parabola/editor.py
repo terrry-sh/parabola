@@ -17,7 +17,13 @@ from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_stat
 from .input import Command, InputEngine
 from .languages import LANGUAGES, Highlighting, detect
 from .lsp import LanguageWorkspaces, document_offset, ruff_save_text
-from .project import LANGUAGE_PICKERS, PICKER_COMMANDS, Picker, navigation_root
+from .project import (
+    LANGUAGE_PICKERS,
+    PICKER_COMMANDS,
+    PICKER_TITLES,
+    Picker,
+    navigation_root,
+)
 
 KEYWORD = regex.compile(r"\w")
 EMOJI = regex.compile(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]")
@@ -2020,6 +2026,14 @@ class Editor:
             "spans": spans,
         }
 
+    def _view_leader(self):
+        if self.input.prefix != "leader":
+            return None
+        return {
+            "key": self.input.leader,
+            "bindings": [(key, PICKER_TITLES[name]) for key, name in self.input.bindings.items()],
+        }
+
     def view(self, top, height):
         end = min(top + height, self.document.line_count)
         row, column = self.document.coordinates(self.cursor)
@@ -2052,6 +2066,7 @@ class Editor:
             "highlights": self.highlighting.visible(self.document, top, end) if self.highlighting else [],
             "diagnostics": len(self.services.diagnostics) if self.services else 0,
             "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
+            "leader": self._view_leader(),
             "picker": self.picker.view(height) if self.picker is not None else None,
         }
 
