@@ -1,7 +1,6 @@
 """The editing session shared by the terminal and other clients."""
 
 from bisect import bisect_left, bisect_right
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -136,13 +135,33 @@ class Buffer:
     external_notice: str = ""
 
 
+@dataclass
+class Jump:
+    buffer: Buffer
+    position: TrackedPosition
+    byte_column: int | None
+
+    @property
+    def row(self):
+        return self.buffer.document.rope.char_to_line(self.position.offset)
+
+    @property
+    def offset(self):
+        if self.byte_column is None:
+            return self.position.offset
+        document = self.buffer.document
+        row = self.row
+        return document.byte_offset(row, min(self.byte_column, len(document.line(row).encode())))
+
+
 class Editor:
     def __init__(self, document=None, config=None, *, enable_languages=False, root=None):
         self._buffers: dict[int, Buffer] = {}
         self._next_buffer = 1
         self._buffer = self._add_buffer(document if document is not None else Document())
         self._alternate_buffer = None
-        self._jump_history = deque(maxlen=100)
+        self._jumps: list[Jump] = []
+        self._jump_index = 0
         self.config = config if config is not None else Config()
         self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
         self.picker = None
@@ -279,6 +298,9 @@ class Editor:
         else:
             self._cycle_buffers(1)
         del self._buffers[buffer.number]
+        for index in reversed(range(len(self._jumps))):
+            if self._jumps[index].buffer is buffer:
+                self._remove_jump(index)
         self.workspaces.detach(buffer.number)
         if self._alternate_buffer == buffer.number:
             self._alternate_buffer = None
@@ -340,6 +362,12 @@ class Editor:
             self._run(Command("finish_insert"))
         row, column = old.coordinates(self.cursor if active else buffer.view.cursor)
         cursor = document.offset(min(row, document.line_count - 1), column)
+        for jump in self._jumps:
+            if jump.buffer is buffer:
+                jump_row, jump_column = old.coordinates(jump.position.offset)
+                old.release(jump.position)
+                jump.position = document.track(document.offset(min(jump_row, document.line_count - 1), jump_column),
+                                               undoable=True)
         buffer.document = document
         buffer.external_notice = ""
         buffer.view = BufferView(cursor=cursor)
@@ -356,7 +384,13 @@ class Editor:
         else:
             self._attach_language(buffer)
         if self.picker is not None:
-            if self.picker.kind in LANGUAGE_PICKERS or self.picker.kind == "project-search":
+            if self.picker.kind == "rename":
+                if active:
+                    self.picker.deadline = None
+                    self.picker.confirm = None
+                    self.picker.generation += 1
+                    self.picker.receive(self.picker.generation, [], "Document reloaded; run :rename again")
+            elif self.picker.kind in LANGUAGE_PICKERS or self.picker.kind == "project-search":
                 self.picker.refresh()
             else:
                 self.picker.preview = None
@@ -706,7 +740,14 @@ class Editor:
             elif command in PICKER_COMMANDS:
                 self._picker(Command("picker", text=command))
             elif command == "jump-back":
-                self._jump_back()
+                self._jump_older(Command("jump_older"))
+            elif command.split(maxsplit=1)[:1] == ["rename"]:
+                parts = command.split()
+                if len(parts) != 2:
+                    raise ValueError("Usage: :rename <new_name>")
+                if self.mode != "normal":
+                    raise ValueError("Finish editing before renaming")
+                self._picker(Command("picker", text="rename"), query=parts[1])
             elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
                 if self.services is None:
                     self.status = "No language server configured for this file"
@@ -717,10 +758,50 @@ class Editor:
         except (OSError, ValueError) as error:
             self._stop_playback(str(error))
 
-    def _picker(self, command):
+    def _picker(self, command, *, query=""):
         if self.picker is not None:
             self.picker.close()
-        self.picker = Picker(command.text, self)
+        self.picker = Picker(command.text, self, query)
+
+    def _validate_rename_file(self, target):
+        current = next((buffer for buffer in self._buffers.values() if buffer.path_key == target.path), None)
+        if current is not None and (current.document is not target.document or current.document.pending is not None):
+            raise ValueError(f"{target.path} changed since the rename request; run :rename again")
+        if target.document.path.resolve() != target.path:
+            raise ValueError(f"{target.path} no longer matches the buffer path; run :rename again")
+        target.validate(current.number if current is not None else None)
+        return current
+
+    def _apply_rename(self, origin, files):
+        try:
+            self._validate_rename_file(origin)
+            buffers = [self._validate_rename_file(target) for target in files]
+        except (OSError, ValueError, RuntimeError) as error:
+            self.status = str(error)
+            return
+        # All paths, versions and ranges are checked before the first transaction.
+        new_buffers = []
+        for target, buffer in zip(files, buffers, strict=True):
+            if buffer is None:
+                buffer = self._add_buffer(target.document, target.path)
+                new_buffers.append(buffer)
+            view = self if buffer is self._buffer else buffer.view
+            document = target.document
+            position = document.track(view.cursor, right=False)
+            anchor = None if view.visual_anchor is None else document.track(view.visual_anchor, right=False)
+            document.begin(view.cursor)
+            for start, end, text in reversed(target.edits):
+                document.replace(start, end, text)
+            view.cursor = self._normal_position(position.offset) if view is self else position.offset
+            view.goal_column = None
+            document.release(position)
+            if anchor is not None:
+                view.visual_anchor = anchor.offset
+                document.release(anchor)
+            document.commit(view.cursor)
+        for buffer in new_buffers:
+            self._attach_language(buffer)
+        self.status = f"Renamed in {len(files)} files; use :wa to save"
 
     def _open_result(self, result):
         try:
@@ -731,17 +812,19 @@ class Editor:
             if result.buffer is not None:
                 self._activate_buffer(self._buffers[result.buffer])
             else:
+                source, origin = self._buffer, self.cursor
                 self.open_path(result.path, must_exist=True)
-            if result.row is not None:
-                row = min(result.row, self.document.line_count - 1)
-                self.cursor = self._normal_position(self.document.offset(row, result.column))
-                self.goal_column = None
+                if result.row is not None:
+                    row = min(result.row, self.document.line_count - 1)
+                    self.cursor = self._normal_position(self.document.offset(row, result.column))
+                    self.goal_column = None
+                if source is not self._buffer or self.cursor != origin:
+                    self._record_jump(source, origin, precise=result.row is not None)
         except (OSError, ValueError, IndexError) as error:
             self.status = str(error)
 
     def _jump_location(self, path, position, encoding, *, remember, symbol=None):
         source = self._buffer
-        row, column = source.document.coordinates(self.cursor)
         target = self.open_path(path, activate=False, must_exist=True)
         offset = document_offset(target.document, position, encoding)
         if symbol and symbol.isidentifier():
@@ -751,22 +834,70 @@ class Editor:
             if match is not None:
                 offset = target.document.offset(target_row, match.start())
         if remember and (source is not target or offset != self.cursor):
-            self._jump_history.append((source.number, row, column))
+            self._record_jump(source, self.cursor, precise=True)
         self._activate_buffer(target)
         self.cursor = self._normal_position(offset)
         self.goal_column = None
 
-    def _jump_back(self):
-        while self._jump_history:
-            number, row, column = self._jump_history.pop()
-            target = self._buffers.get(number)
-            if target is not None:
-                self._activate_buffer(target)
-                row = min(row, self.document.line_count - 1)
-                self.cursor = self._normal_position(self.document.offset(row, column))
-                self.goal_column = None
+    def _record_jump(self, buffer, offset, *, precise=False):
+        document = buffer.document
+        column = None
+        if not precise:
+            row, column = document.byte_coordinates(offset)
+            offset = document.line_start(row)
+        self._jumps.append(Jump(buffer, document.track(offset, undoable=True), column))
+        self._jump_index = len(self._jumps)
+        if len(self._jumps) > 100:
+            self._remove_jump(0)
+
+    def _remove_jump(self, index):
+        jump = self._jumps.pop(index)
+        jump.buffer.document.release(jump.position)
+        if index < self._jump_index:
+            self._jump_index -= 1
+
+    def _jump_older(self, command):
+        self._travel_jumps(-command.count)
+
+    def _jump_newer(self, command):
+        self._travel_jumps(command.count)
+
+    def _travel_jumps(self, step):
+        # Vim keeps the most recent mark for a line. Semantic jumps can
+        # distinguish two identifiers on the same line.
+        lines, positions = set(), set()
+        for index in reversed(range(len(self._jumps))):
+            jump = self._jumps[index]
+            line = jump.buffer.number, jump.row
+            position = jump.buffer.number, jump.offset
+            if position in positions or (jump.byte_column is not None and line in lines):
+                self._remove_jump(index)
+            lines.add(line)
+            positions.add(position)
+        if self._jumps and self._jump_index == len(self._jumps):
+            last = self._jumps[-1]
+            row = self.document.coordinates(self.cursor)[0]
+            if last.buffer is self._buffer and (
+                last.offset == self.cursor or (last.byte_column is not None and last.row == row)
+            ):
+                self._remove_jump(len(self._jumps) - 1)
+
+        index = self._jump_index + step
+        if not 0 <= index < len(self._jumps):
+            self.status = "No earlier navigation jump" if step < 0 else "No newer navigation jump"
+            return
+        if self._jump_index == len(self._jumps):
+            # The first trip back makes the departure point reachable going forward.
+            self._record_jump(self._buffer, self.cursor, precise=self._jumps[-1].byte_column is None)
+            index = self._jump_index - 1 + step
+            if index < 0:
+                self._jump_index -= 1
                 return
-        self.status = "No earlier navigation jump"
+        self._jump_index = index
+        jump = self._jumps[index]
+        self._activate_buffer(jump.buffer)
+        self.cursor = self._normal_position(jump.offset)
+        self.goal_column = None
 
     def _write_buffer(self, buffer, *, force=False):
         document = buffer.document
@@ -838,7 +969,10 @@ class Editor:
         elif name in {"e", "edit"}:
             if not argument:
                 raise ValueError("Usage: :edit <path>")
+            source, origin = self._buffer, self.cursor
             self.open_path(self._command_path(argument))
+            if source is not self._buffer:
+                self._record_jump(source, origin)
         elif name in {"w", "write"} and argument and self.document.path is None:
             self._write_unnamed(self._command_path(argument))
         elif command in {"bn", "bnext", "bp", "bprevious"}:
@@ -921,15 +1055,17 @@ class Editor:
             self.status = f"Pattern not found: {self.search_pattern}"
         return matches
 
-    def _search(self, forward, count):
+    def _search(self, forward, count, *, origin=None):
         matches = self._search_matches()
         if not matches:
             return
+        origin = self.cursor if origin is None else origin
         if forward:
             index = bisect_right(matches, self.cursor) + count - 1
         else:
             index = bisect_left(matches, self.cursor) - count
         self.cursor = self._normal_position(matches[index % len(matches)])
+        self._record_jump(self._buffer, origin)
 
     def _search_word(self, command):
         row, column = self.document.coordinates(self.cursor)
@@ -951,8 +1087,9 @@ class Editor:
             start, word = fallback
             self.search_pattern = regex.escape(word)
         self.search_forward = command.text == "*"
+        origin = self.cursor
         self.cursor = self.document.offset(row, start)
-        self._search(self.search_forward, command.count)
+        self._search(self.search_forward, command.count, origin=origin)
 
     def _mark_search_matches(self, command):
         doc = self.document
@@ -1193,6 +1330,8 @@ class Editor:
             return
         if self.playback is not None and target == self.cursor and command.motion in {"h", "j", "k", "l"}:
             self._stop_playback("Motion reached a document boundary")
+        if command.motion in {"gg", "G"}:
+            self._record_jump(self._buffer, self.cursor)
         self.cursor = target if visual else self._normal_position(target)
         if command.motion == "$":
             self.goal_column = float("inf")
@@ -1708,8 +1847,12 @@ class Editor:
             return
         target_row, target_column = doc.coordinates(target)
         if motion in {"j", "k", "G", "gg"}:
+            if motion in {"G", "gg"}:
+                self._record_jump(self._buffer, self.cursor)
             if target_row != row or motion in {"G", "gg"}:
                 self._line_operation(min(row, target_row), max(row, target_row), command.name)
+                if command.name == "yank" and motion in {"G", "gg"} and target_row < row:
+                    self.cursor = self._normal_position(target)
             return
         if motion in {"w", "W"}:
             line = doc.line(row)

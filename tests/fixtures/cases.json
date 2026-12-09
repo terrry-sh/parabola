@@ -87,5 +87,16 @@
   {"name":"word search starts after the initial word and skips partial matches","text":"foo x foobar xxx foo","cursor":1,"keys":"*"},
   {"name":"backward word search wraps rather than matching inside the current word","text":"foo x foo xx foo","cursor":1,"keys":"#"},
   {"name":"word search looks ahead when the cursor is on punctuation","text":".. foo foobar foo","keys":"*"},
-  {"name":"word search updates the pattern used by n","text":"foo x foo xx foo","cursor":1,"keys":"*n"}
+  {"name":"word search updates the pattern used by n","text":"foo x foo xx foo","cursor":1,"keys":"*n"},
+  {"name":"jump older returns to the original column","text":"first\nmiddle\nlast","cursor":2,"keys":"G<C-o>"},
+  {"name":"jump newer returns to where traversal started","text":"first\nmiddle\nlast","cursor":2,"keys":"Gk<C-o><C-i>"},
+  {"name":"jump counts move across multiple origins","text":"aa\nbb\ncc\ndd\nee","keys":"5G3G2<C-o><C-i>"},
+  {"name":"out of range jump count leaves the cursor in place","text":"first\nmiddle\nlast","keys":"G2<C-o>"},
+  {"name":"new jump from history keeps previously visited entries","text":"aa\nbb\ncc\ndd\nee","keys":"Ggg<C-o>2G<C-o>"},
+  {"name":"jump from repeated search to a different line","text":"cat\nother\ncat\nend","keys":"/cat<CR>n<C-o>"},
+  {"name":"jump from word search returns to the original column","text":".. cat\nother\ncat\nend","cursor":4,"keys":"*<C-o>"},
+  {"name":"same-line search does not create a phantom jump","text":"cat cat\nother\ncat","keys":"*<C-o>"},
+  {"name":"jump positions follow inserted lines","text":"one\ntwo\nthree","cursor":4,"keys":"GggOzero<Esc>2<C-o>"},
+  {"name":"jump keeps its byte column after an inline insert","text":"one\ntwo\nthree","cursor":1,"keys":"Ggg0iZ<Esc>2<C-o>"},
+  {"name":"goto used with a yank records a jump","text":"one\ntwo\nthree\nfour","keys":"Gkygg<C-o>"}
 ]

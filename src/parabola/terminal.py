@@ -24,6 +24,7 @@ SPECIAL = {
     "\r": "<CR>",
     "\n": "<CR>",
     "\t": "<Tab>",
+    "\x0f": "<C-o>",
     "\x12": "<C-r>",
     "\x16": "<C-v>",
     "\x0c": "<C-l>",
@@ -127,10 +128,12 @@ def draw_picker(screen, picker, height, width):
 
 def run(screen, editor):
     curses.set_escdelay(25)
-    # In cbreak mode the line discipline can consume Ctrl-V as literal-next.
+    # In cbreak mode the line discipline can consume Ctrl-V and Ctrl-O.
     terminal = sys.stdin.fileno()
     settings = termios.tcgetattr(terminal)
-    settings[6][termios.VLNEXT] = bytes([os.fpathconf(terminal, "PC_VDISABLE")])
+    disabled = bytes([os.fpathconf(terminal, "PC_VDISABLE")])
+    for control in (termios.VLNEXT, termios.VDISCARD):
+        settings[6][control] = disabled
     termios.tcsetattr(terminal, termios.TCSANOW, settings)
     curses.def_prog_mode()
     screen.keypad(True)

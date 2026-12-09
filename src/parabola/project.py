@@ -13,7 +13,7 @@ from pathspec import GitIgnoreSpec
 
 from .document import character_column
 
-LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references"}
+LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references", "rename"}
 FILE_PICKERS = {"files", "project-search"}
 PICKER_COMMANDS = {
     "files": "f", "pick-buffer": "b", "project-search": "/",
@@ -22,6 +22,7 @@ PICKER_COMMANDS = {
 PICKER_TITLES = {
     "files": "Files", "pick-buffer": "Buffers", "project-search": "Project search",
     "symbols": "Symbols", "workspace-symbols": "Workspace symbols", "references": "References",
+    "rename": "Rename",
 }
 MATCH_LIMIT = 2_000
 
@@ -151,10 +152,10 @@ def scan_project(root, hidden, overlays, query, use_regex, cancelled):
 
 
 class Picker:
-    def __init__(self, kind, editor):
+    def __init__(self, kind, editor, query=""):
         self.kind = kind
         self.editor = editor
-        self.query = ""
+        self.query = query
         self.use_regex = False
         self.hidden = False
         self.selected = 0
@@ -168,6 +169,8 @@ class Picker:
         self.services = editor.services if kind in LANGUAGE_PICKERS else None
         self.generation = 0
         self.waiting = False
+        self.confirm = None
+        self.file_count = 0
         self.refresh()
 
     def close(self):
@@ -205,7 +208,7 @@ class Picker:
             self.deadline = None
 
     def filter(self):
-        if self.kind in {"project-search", "workspace-symbols"}:
+        if self.kind in {"project-search", "workspace-symbols", "rename"}:
             self.results = self.items
         else:
             terms = self.query.casefold().split()
@@ -222,7 +225,8 @@ class Picker:
                     self.receive(self.generation, [], "No language server configured for this file")
                 elif self.services is not self.editor.services:
                     self.receive(self.generation, [], "Buffer changed; reopen the picker")
-                elif not self.services.request_locations(self):
+                elif not (self.services.request_rename(self) if self.kind == "rename"
+                          else self.services.request_locations(self)):
                     self.deadline = monotonic() + 0.05
             return
         future = self.editor._picker_future
@@ -267,19 +271,22 @@ class Picker:
             self.selected = (self.selected + direction) % max(1, len(self.results))
             self.preview = None
         elif key in {"<Esc>", "<CR>"}:
-            if key == "<CR>" and not self.results:
+            if key == "<CR>" and (not self.results or (self.kind == "rename" and self.confirm is None)):
                 return
             self.editor.picker = None
             self.close()
             if key == "<CR>":
-                self.editor._open_result(self.results[self.selected])
+                if self.confirm is not None:
+                    self.confirm()
+                else:
+                    self.editor._open_result(self.results[self.selected])
         elif key == "<C-d>" and self.kind in FILE_PICKERS:
             self.hidden = not self.hidden
             self.refresh()
         elif key == "<C-r>" and self.kind == "project-search":
             self.use_regex = not self.use_regex
             self.refresh()
-        elif key == "<BS>" or len(key) == 1:
+        elif self.kind != "rename" and (key == "<BS>" or len(key) == 1):
             self.query = self.query[:-1] if key == "<BS>" else self.query + key
             if self.kind in {"project-search", "workspace-symbols"}:
                 self.refresh()
@@ -334,6 +341,8 @@ class Picker:
         }
 
     def hint(self):
+        if self.kind == "rename":
+            return f"{len(self.results)} edits in {self.file_count} files  ↑/↓ preview  Enter apply all  Esc cancel"
         if self.kind == "workspace-symbols" and not self.query.strip():
             return "Type a symbol name  Esc cancel"
         count = f"{len(self.results)}" + ("+" if self.kind == "project-search" and len(self.results) == MATCH_LIMIT else "")

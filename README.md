@@ -30,6 +30,8 @@ Clean buffers reload when their files change on disk, with fresh undo history. O
 
 Use `h`, `j`, `k`, `l` or arrows to move; `w`, `b`, and `e` to move by word; and `gg` / `G` to jump. Insert text with `i`, `a`, or `o`, then press Escape. Try `dw` to delete a word, `yy` and `p` to copy and paste a line, `/` and `n` to search, and `u` / Ctrl-R to undo and redo. Use `:w` to save, `:q` to quit, or `:wq` for both. `:q!` discards unsaved edits.
 
+In Normal mode, Ctrl-O (or `:jump-back`) goes to an older jump, and Ctrl-I (or Tab) goes to a newer one. Both keys accept a count. The session jump list includes `gg` / `G`, searches, file opens, and symbol, reference, and definition jumps.
+
 Use `f`/`F` to find a character on the current line or `t`/`T` to stop next to it. Repeat the find with `;` or reverse it with `,`. Use `iw` or `aw` with a command such as `ciw`, `daw`, or `viw` to select the inner word or the word with adjacent whitespace. `iW` and `aW` treat punctuation as part of the same nonblank word.
 
 Press `v` to select characters or `V` to select whole lines. Use motions to extend the selection, `o` to swap ends, `y` to yank, `d` to delete, `c` to change, and `p` or `P` to replace it from the unnamed register. `P` preserves the source register. Escape returns to Normal mode.
@@ -64,7 +66,9 @@ Python, Rust, Markdown, YAML, TOML, and JSON have built-in Tree-sitter highlight
 
 Language servers stay running per workspace and receive edits from hidden buffers. Python can use a nearer `pyproject.toml` than the navigation root. To run Ruff on save, opt into either `format-on-save = true` or `fix-on-save = true` under `[language.python]`. Both default to off; when both are enabled, safe fixes run before formatting.
 
-Symbol and reference pickers use the active language server. Type a name to query the workspace symbol picker. References exclude the declaration, and previews show unsaved text when the target is already open. Use `:jump-back` after a symbol, reference, or definition jump to return to the previous buffer and position.
+Symbol and reference pickers use the active language server. Type a name to query the workspace symbol picker. References exclude the declaration, and previews show unsaved text when the target is already open.
+
+Put the cursor on a symbol and run `:rename new_name` to preview the language server's edits across the workspace. Use Up/Down to review the edits, Enter to apply them all, or Escape to cancel. Affected files become modified buffers, including files that weren't open. Each affected buffer gets one undo step. Use `:wa` when you're ready to write the changes to disk.
 
 Use `:servers` to see available servers, `:diagnostics` to list problems, `:complete` to list completions, `:definition` to jump, `:fix` to list fixes on the cursor line, and `:format` to format. Select an offered item with `:pick N`. An alternative Python server can replace ty while retaining Ruff:
 

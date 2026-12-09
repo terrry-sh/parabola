@@ -110,8 +110,9 @@ def test_cross_file_definition_preserves_unsaved_source_buffer(tmp_path):
         editor.execute("jump-back")
         assert editor.document.path == source
         assert editor.document.coordinates(editor.cursor) == (1, 0)
-        editor.execute("definition")
-        wait_for(editor, lambda: editor.document.path == target)
+        editor.feed("<C-i>")
+        assert editor.document.path == target
+        assert editor.document.coordinates(editor.cursor) == (0, 4)
         for key in ["0", "i", *"# unsaved helper", "<CR>", "<Esc>"]:
             editor.feed(key)
         editor.execute("b#")
@@ -227,6 +228,77 @@ def test_workspace_symbol_picker_discards_obsolete_responses(tmp_path, monkeypat
         callbacks["abc"][0]([])
         assert editor.picker.kind == "pick-buffer"
         assert editor.picker.results
+    finally:
+        editor.close()
+
+
+def test_ty_rename_reviews_unsaved_and_unopened_files_without_writing(tmp_path):
+    source, opened, unopened = (tmp_path / name for name in ("defs.py", "client.py", "other.py"))
+    source.write_text("def old_name():\n    return 1\n")
+    opened.write_text("from defs import old_name\n")
+    unopened.write_text("from defs import old_name\nold_name()\n")
+    editor = Editor(Document.open(source), enable_languages=True)
+    try:
+        hidden = editor.open_path(opened)
+        typed_reference = '"🌍"; old_name()'
+        for key in ["o", *typed_reference, "<Esc>"]:
+            editor.feed(key)
+        editor.execute("b#")
+        editor.cursor = 4
+        for key in [":", *"rename new_name", "<CR>"]:
+            editor.feed(key)
+        wait_for(editor, lambda: editor.picker.results)
+        picker = editor.view(0, 24)["picker"]
+        assert picker["labels"] == [
+            "client.py:1:18", "client.py:2:6", "defs.py:1:5", "other.py:1:18", "other.py:2:1",
+        ]
+        editor.feed("<Down>")
+        assert editor.view(0, 24)["picker"]["preview"] == [
+            f"- {typed_reference}", '+ "🌍"; new_name()',
+        ]
+        assert len(editor.view(0, 24)["buffers"]) == 2
+        assert editor.document.path == source
+        editor.feed("<Esc>")
+        assert editor.document.text.startswith("def old_name")
+        assert hidden.document.text.endswith(typed_reference)
+
+        editor.execute("rename new_name")
+        wait_for(editor, lambda: editor.picker.results)
+        editor.feed("<CR>")
+        assert editor.document.text.startswith("def new_name")
+        assert editor.cursor == 4
+        assert hidden.document.text == 'from defs import new_name\n"🌍"; new_name()'
+        assert len(editor.view(0, 24)["buffers"]) == 3
+        assert all(item["dirty"] for item in editor.view(0, 24)["buffers"])
+        assert all("new_name" not in path.read_text() for path in (source, opened, unopened))
+        editor.feed("u")
+        assert editor.document.text.startswith("def old_name")
+        editor.feed("<C-r>")
+        editor.execute("b#")
+        editor.feed("u")
+        assert hidden.document.text.endswith(typed_reference)
+        editor.feed("<C-r>")
+        editor.execute("wa")
+        assert [path.read_text().count("new_name") for path in (source, opened, unopened)] == [1, 2, 2]
+    finally:
+        editor.close()
+
+
+def test_rename_rejects_entire_preview_if_target_changes_on_disk(tmp_path):
+    source, target = tmp_path / "defs.py", tmp_path / "client.py"
+    source.write_text("def old_name(): pass\n")
+    target.write_text("from defs import old_name\nold_name()\n")
+    editor = Editor(Document.open(source), enable_languages=True)
+    try:
+        editor.cursor = 4
+        editor.execute("rename new_name")
+        wait_for(editor, lambda: editor.picker.results)
+        target.write_text("# changed on disk\nfrom defs import old_name\nold_name()\n")
+        editor.feed("<CR>")
+        assert "changed since the rename request" in editor.status
+        assert editor.document.text == "def old_name(): pass"
+        assert not editor.document.dirty
+        assert len(editor.view(0, 24)["buffers"]) == 1
     finally:
         editor.close()
 

@@ -59,4 +59,14 @@ Use Parabola's own methods and events over MessagePack-RPC on a local Unix-domai
 - Keep ty and Ruff running per language workspace and synchronize hidden buffers. Give ty the project's configuration and Python environment. Make Ruff formatting and fixes on save separate TOML opt-ins.
 - Reload clean buffers after external edits, preserving the view position where possible. Reject ordinary writes on conflict, and use `:e!` or `:w!` to resolve conflicts explicitly. A reload starts a fresh undo history; a deleted file stays visible.
 
-**Done when:** In a Python project, you can find files and text, jump to a definition, switch between unsaved buffers, and save safely in the terminal. GUI work, broad Vim parity, large-file performance, a symbol picker, a references panel, and multi-file rename are later work.
+**Done when:** In a Python project, you can find files and text, jump to a definition, switch between unsaved buffers, and save safely in the terminal.
+
+## 6. Ship semantic navigation and rename
+
+- Provide current-file and workspace symbol pickers, and a references picker that excludes the declaration. Preview unsaved text and discard obsolete replies.
+- Use a session jump list for searches, `gg` / `G`, file opens, and semantic navigation. Support counted Ctrl-O and Ctrl-I in Normal mode, and verify jump behavior against pinned Neovim.
+- Preview and confirm a symbol rename across the active language workspace. Apply it as one undoable transaction per affected buffer; use the normal save commands to write the changes.
+
+**Done when:** With bundled ty, a Python project can navigate between symbols and usages, revisit jumps in both directions, and review and apply a rename covering both unsaved and unopened files.
+
+GUI work, broad Vim parity, large-file performance, and a dedicated references panel are later work.

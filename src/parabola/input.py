@@ -28,6 +28,7 @@ NORMAL = {
     "p": "put", "P": "put_before", "u": "undo", "<C-r>": "redo",
     "n": "next_search", "N": "previous_search",
     "*": "search_word", "#": "search_word",
+    "<C-o>": "jump_older", "<C-i>": "jump_newer", "<Tab>": "jump_newer",
     "v": "visual_char", "V": "visual_line", "<C-v>": "visual_block",
     ".": "repeat_change",
     "Q": "place_cursor", "<C-l>": "clear_cursors",

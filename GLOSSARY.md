@@ -34,7 +34,15 @@ The root and open documents served by a language-server instance. Its root can b
 
 **Picker**
 
-A keyboard-driven list of files, buffers, or project search matches with a preview. Previewing an item does not open it or change the active buffer.
+A keyboard-driven list of navigation targets or proposed edits with a preview. Previewing an item does not open it or change the active buffer.
+
+**Jump list**
+
+The session's history of cursor locations before jumps. Jumping backward captures the departure point so it can be revisited when jumping forward.
+
+**Semantic rename**
+
+A language-server operation that renames a symbol and its usages. Confirming a rename edits buffers, which can be reviewed and saved through the usual commands.
 
 **Visual selection**
 

@@ -625,5 +625,82 @@
     "cursor": 13,
     "mode": "n",
     "register": ""
+  },
+  "jump older returns to the original column": {
+    "cursor": 2,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "first\nmiddle\nlast"
+  },
+  "jump newer returns to where traversal started": {
+    "cursor": 8,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "first\nmiddle\nlast"
+  },
+  "jump counts move across multiple origins": {
+    "cursor": 12,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "aa\nbb\ncc\ndd\nee"
+  },
+  "out of range jump count leaves the cursor in place": {
+    "cursor": 13,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "first\nmiddle\nlast"
+  },
+  "new jump from history keeps previously visited entries": {
+    "cursor": 12,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "aa\nbb\ncc\ndd\nee"
+  },
+  "jump from repeated search to a different line": {
+    "cursor": 10,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "cat\nother\ncat\nend"
+  },
+  "jump from word search returns to the original column": {
+    "cursor": 4,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": ".. cat\nother\ncat\nend"
+  },
+  "same-line search does not create a phantom jump": {
+    "cursor": 4,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "cat cat\nother\ncat"
+  },
+  "jump positions follow inserted lines": {
+    "cursor": 9,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "zero\none\ntwo\nthree"
+  },
+  "jump keeps its byte column after an inline insert": {
+    "cursor": 1,
+    "mode": "n",
+    "register": "",
+    "register_type": "",
+    "text": "Zone\ntwo\nthree"
+  },
+  "goto used with a yank records a jump": {
+    "cursor": 8,
+    "mode": "n",
+    "register": "one\ntwo\nthree\n",
+    "register_type": "V",
+    "text": "one\ntwo\nthree\nfour"
   }
 }

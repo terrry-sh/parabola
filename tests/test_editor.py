@@ -8,7 +8,7 @@ from parabola.config import Config
 from parabola.document import Document
 from parabola.editor import Editor
 
-KEYS = re.compile(r"<(?:Esc|C-r|C-v|C-l|CR|BS|Tab|Left|Right|Up|Down|Home|End|Del)>|.", re.DOTALL)
+KEYS = re.compile(r"<(?:Esc|C-[iorvl]|CR|BS|Tab|Left|Right|Up|Down|Home|End|Del)>|.", re.DOTALL)
 VISUAL_MODES = {"visual-line": "V", "visual-block": "\x16"}
 
 

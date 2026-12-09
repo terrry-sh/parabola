@@ -7,12 +7,14 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from keyword import iskeyword
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
+from time import time_ns
 from urllib.parse import unquote, urlparse
 
-from .document import character_column, utf_units
+from .document import Document, character_column, disk_state, utf_units
 from .languages import LANGUAGES, resolve_server
 from .project import Result, navigation_root
 
@@ -47,6 +49,107 @@ def file_uri_path(uri):
     if target.scheme != "file" or target.netloc not in {"", "localhost"}:
         raise ValueError("Location is not a local file")
     return Path(unquote(target.path))
+
+
+def rename_offset(document, position, encoding):
+    row, column = position["line"], position["character"]
+    if type(row) is not int or type(column) is not int or not 0 <= row < document.line_count:
+        raise ValueError("Invalid rename position")
+    if not 0 <= column <= utf_units(document.line(row), encoding):
+        raise ValueError("Invalid rename column")
+    return document_offset(document, position, encoding)
+
+
+@dataclass
+class RenameFile:
+    path: Path
+    document: Document
+    buffer_number: int | None
+    revision: int
+    disk_version: tuple | None
+    edits: list[tuple[int, int, str]] = field(default_factory=list)
+
+    def validate(self, current):
+        if (current != self.buffer_number or self.document.change_count != self.revision
+                or self.document.disk_version != self.disk_version
+                or disk_state(self.path) != self.disk_version):
+            raise ValueError(f"{self.path} changed since the rename request; run :rename again")
+
+
+def rename_files(edit, server, opened, synced, requested_at):
+    if not edit:
+        return []
+    if edit.get("documentChanges") is not None:
+        changes = []
+        for item in edit["documentChanges"]:
+            if "kind" in item:
+                raise ValueError("Rename requires an unsupported file operation")
+            changes.append((item["textDocument"], item["edits"]))
+    else:
+        changes = [({"uri": uri}, edits) for uri, edits in edit.get("changes", {}).items()]
+    files = {}
+    for identifier, edits in changes:
+        uri = identifier["uri"]
+        path = file_uri_path(uri)
+        if not path.is_absolute():
+            raise ValueError("Rename returned a relative file path")
+        path = path.resolve()
+        if not path.is_relative_to(server.root):
+            raise ValueError(f"Rename targets a file outside the language workspace: {path}")
+        server_document = synced.get(path.as_uri())
+        version = identifier.get("version")
+        if version is not None and (server_document is None or version != server_document.version):
+            raise ValueError(f"{path} has an obsolete rename version")
+        if path not in files:
+            if path in opened:
+                files[path] = opened[path]
+            else:
+                document = Document.open(path, must_exist=True)
+                if document.disk_version[-1] > requested_at:
+                    raise ValueError(f"{path} changed during the rename request; run :rename again")
+                files[path] = RenameFile(path, document, None, 0, document.disk_version)
+        target = files[path]
+        target.validate(target.buffer_number)
+        if target.document.dirty and (server_document is None or target.document.text != server_document.text):
+            raise ValueError(f"{path} has unsaved edits that the rename server has not seen")
+        ending = target.document.line_ending
+        for item in edits:
+            start = rename_offset(target.document, item["range"]["start"], server.encoding)
+            end = rename_offset(target.document, item["range"]["end"], server.encoding)
+            text = item["newText"]
+            if not isinstance(text, str) or end < start:
+                raise ValueError(f"Invalid rename edit in {path}")
+            text = text.replace("\r\n", "\n").replace("\n", ending)
+            text.encode()  # Validate before any buffer can be changed.
+            if target.document.rope.slice(start, end) != text:
+                target.edits.append((start, end, text))
+    result = []
+    for target in sorted(files.values(), key=lambda target: target.path):
+        target.edits.sort(key=lambda item: item[:2])
+        end = 0
+        for start, stop, _ in target.edits:
+            if start < end:
+                raise ValueError(f"Overlapping rename edits in {target.path}")
+            end = stop
+        if target.edits:
+            result.append(target)
+    return result
+
+
+def rename_results(files, root):
+    for target in files:
+        document = target.document
+        for start, end, text in target.edits:
+            row, column = document.coordinates(start)
+            last_row, _ = document.coordinates(end)
+            line_start, line_end = document.line_start(row), document.line_end(last_row)
+            after = document.rope.slice(line_start, start) + text + document.rope.slice(end, line_end)
+            before = document.rope.slice(line_start, line_end)
+            preview = tuple(prefix + line.removesuffix("\r")
+                            for prefix, snippet in (("- ", before), ("+ ", after))
+                            for line in snippet.split("\n"))
+            title = f"{target.path.relative_to(root)}:{row + 1}:{column + 1}"
+            yield Result(title, target.path, row=row, preview=preview)
 
 
 def symbol_locations(entries, uri, parent=""):
@@ -142,6 +245,7 @@ class LanguageServer:
             "workspaceFolders": [{"uri": root.as_uri(), "name": root.name}],
             "capabilities": {
                 "general": {"positionEncodings": ["utf-8", "utf-16", "utf-32"]},
+                "workspace": {"workspaceEdit": {"documentChanges": True}},
                 "textDocument": {
                     "completion": {"completionItem": {"snippetSupport": False}},
                     "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
@@ -412,6 +516,64 @@ class LanguageServices:
     @property
     def diagnostics(self):
         return [(server, item) for server in self.servers for item in server.diagnostics(self.uri)]
+
+    def request_rename(self, picker):
+        generation = picker.generation
+
+        def failed(error):
+            picker.receive(generation, [], error)
+
+        server = next((item for item in self.servers if (item.capabilities or {}).get("renameProvider")), None)
+        if server is None:
+            if any(item.capabilities is None for item in self.servers):
+                return False
+            failed("No language server supports rename; see :servers")
+            return True
+        if self.language == "python" and (not picker.query.isidentifier() or iskeyword(picker.query)):
+            failed("Enter a valid Python identifier for rename")
+            return True
+        self.editor.workspaces.sync()
+        if server not in self.servers:
+            failed(f"{server.name}: server stopped")
+            return True
+        opened = {
+            buffer.path_key: RenameFile(buffer.path_key, buffer.document, buffer.number,
+                                        buffer.document.change_count, buffer.document.disk_version)
+            for buffer in self.editor._buffers.values()
+            if buffer.path_key is not None and buffer.path_key.is_relative_to(server.root)
+        }
+        origin = opened[self.buffer.path_key]
+        synced = server.documents.copy()
+        params = {
+            "textDocument": {"uri": self.uri},
+            "position": protocol_position(origin.document, self.editor.cursor, server.encoding),
+            "newName": picker.query,
+        }
+        requested_at = time_ns()
+
+        def receive(edit):
+            if self.editor.picker is not picker or picker.generation != generation:
+                return
+            try:
+                self.editor._validate_rename_file(origin)
+                files = rename_files(edit, server, opened, synced, requested_at)
+                for target in files:
+                    self.editor._validate_rename_file(target)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError) as error:
+                failed(f"Cannot preview rename: {error}")
+                return
+            if not files:
+                failed("No rename edits returned")
+                return
+            picker.file_count = len(files)
+            picker.confirm = lambda: self.editor._apply_rename(origin, files)
+            picker.receive(generation, list(rename_results(files, server.root)))
+
+        try:
+            server.request("textDocument/rename", params, receive, on_error=failed)
+        except OSError as error:
+            failed(str(error))
+        return True
 
     def request_locations(self, picker):
         method, capability, empty = LOCATION_REQUESTS[picker.kind]
