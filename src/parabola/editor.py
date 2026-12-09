@@ -16,7 +16,7 @@ from .config import Config
 from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_state
 from .input import Command, InputEngine
 from .languages import LANGUAGES, Highlighting, detect
-from .lsp import LanguageWorkspaces, document_offset, ruff_save_text
+from .lsp import LanguageWorkspaces, apply_changes, document_offset, ruff_save_text
 from .project import (
     LANGUAGE_PICKERS,
     PICKER_COMMANDS,
@@ -101,10 +101,17 @@ class BlockInsert:
 
 
 @dataclass
+class CompletionEdit:
+    start: int
+    end: int
+    text: str
+
+
+@dataclass
 class ChangeRepeat:
     command: Command
     extent: VisualExtent | None = None
-    insert_commands: list[Command] = field(default_factory=list)
+    insert_commands: list[Command | CompletionEdit] = field(default_factory=list)
 
 
 @dataclass
@@ -270,6 +277,7 @@ class Editor:
         if self.services is not None:
             self.services.activation += 1
             self.services.choices = []
+            self.services.completion = None
         self._check_external(target)
         self._buffer = target
         self._alternate_buffer = current.number
@@ -339,6 +347,8 @@ class Editor:
         if self.picker is not None:
             self.picker.poll()
         self.workspaces.poll()
+        if self.services is not None:
+            self.services.poll_completion()
 
     def _check_external(self, buffer):
         document = buffer.document
@@ -420,12 +430,17 @@ class Editor:
                 self.recorded_keys.append(key)
             self._prompt_key(key)
             return
+        services = self.services if typed and self.mode == "insert" else None
+        if services is not None and services.completion_key(key):
+            return
         command = self.input.feed(key, self.mode, recording=bool(self.recording_register))
         if typed and self.recording_register and (command is None or command.name != "macro_stop"):
             self.recorded_keys.append(key)
         if command is None:
             return
         self._run(command)
+        if services is not None and command.name in {"insert_text", "backspace"}:
+            services.schedule_completion()
 
     def _run(self, command, *, remember=True):
         repeat = None
@@ -485,7 +500,13 @@ class Editor:
         self._run(repeat.command, remember=False)
         if self.mode == "insert":
             for insert_command in repeat.insert_commands:
-                self._run(insert_command, remember=False)
+                if isinstance(insert_command, CompletionEdit):
+                    start, end = self.cursor + insert_command.start, self.cursor + insert_command.end
+                    row, _ = self.document.coordinates(self.cursor)
+                    if self.document.line_start(row) <= start <= end <= self.document.line_end(row):
+                        self._apply_insert_completion([(start, end, insert_command.text)])
+                else:
+                    self._run(insert_command, remember=False)
 
     def _place_cursor(self, command):
         doc = self.document
@@ -754,7 +775,7 @@ class Editor:
                 if self.mode != "normal":
                     raise ValueError("Finish editing before renaming")
                 self._picker(Command("picker", text="rename"), query=parts[1])
-            elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
+            elif command in {"complete", "definition", "format", "fix", "servers", "choices"} or command.startswith("pick "):
                 if self.services is None:
                     self.status = "No language server configured for this file"
                 else:
@@ -1403,6 +1424,19 @@ class Editor:
         self.document.replace(self.cursor, self.cursor, text)
         self.cursor += len(text)
 
+    def _apply_insert_completion(self, changes, *, primary=None):
+        document = self.document
+        insert_start = document.track(min(self.insert_start, len(document.rope)), right=False)
+        try:
+            self.cursor = apply_changes(document, changes, self.cursor)
+            self.insert_start = insert_start.offset
+        finally:
+            document.release(insert_start)
+        if primary is not None:
+            if self.insert_repeat is None:
+                self.insert_repeat = ChangeRepeat(Command("insert"))
+            self.insert_repeat.insert_commands.append(CompletionEdit(*primary))
+
     def _insert_text(self, command):
         self._type(command.text)
 
@@ -2034,9 +2068,28 @@ class Editor:
             "bindings": [(key, PICKER_TITLES[name]) for key, name in self.input.bindings.items()],
         }
 
+    def _view_diagnostics(self, issues, top, end):
+        document = self.document
+        spans = [[] for _ in range(top, end)]
+        for issue in issues:
+            first, start = document.coordinates(issue.start)
+            last, stop = document.coordinates(issue.end)
+            for row in range(max(top, first), min(end, last + 1)):
+                left = start if row == first else 0
+                right = stop if row == last else document.line_end(row) - document.line_start(row)
+                if left < right or (first == last and issue.start == issue.end):
+                    spans[row - top].append([left, max(left + 1, right)])
+        current = min(
+            (issue for issue in issues if issue.start <= self.cursor < max(issue.start + 1, issue.end)),
+            key=lambda issue: (issue.severity, issue.end - issue.start), default=None,
+        )
+        return spans, current.message if current is not None else ""
+
     def view(self, top, height):
         end = min(top + height, self.document.line_count)
         row, column = self.document.coordinates(self.cursor)
+        issues = self.services.current_diagnostics() if self.services else []
+        diagnostic_spans, diagnostic_message = self._view_diagnostics(issues, top, end)
         return {
             "buffer": self._buffer.number,
             "buffers": [
@@ -2064,7 +2117,10 @@ class Editor:
             "tab_width": self.tab_width,
             "language": self.language,
             "highlights": self.highlighting.visible(self.document, top, end) if self.highlighting else [],
-            "diagnostics": len(self.services.diagnostics) if self.services else 0,
+            "diagnostics": len(issues),
+            "diagnostic_spans": diagnostic_spans,
+            "diagnostic_message": diagnostic_message,
+            "completion": self.services.completion_view() if self.services else None,
             "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
             "leader": self._view_leader(),
             "picker": self.picker.view(height) if self.picker is not None else None,

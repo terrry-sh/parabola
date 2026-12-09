@@ -7,11 +7,12 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import islice
 from keyword import iskeyword
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
-from time import time_ns
+from time import monotonic, time_ns
 from urllib.parse import unquote, urlparse
 
 from .document import Document, character_column, disk_state, utf_units
@@ -29,6 +30,7 @@ SYMBOL_KINDS = (
     "boolean", "array", "object", "key", "null", "enum member", "struct", "event", "operator",
     "type parameter",
 )
+DIAGNOSTIC_SEVERITIES = ("Error", "Warning", "Info", "Hint")
 
 
 def protocol_position(document, offset, encoding):
@@ -49,6 +51,22 @@ def file_uri_path(uri):
     if target.scheme != "file" or target.netloc not in {"", "localhost"}:
         raise ValueError("Location is not a local file")
     return Path(unquote(target.path))
+
+
+def apply_changes(document, changes, cursor):
+    changes = sorted(changes, key=lambda change: change[:2])
+    previous = len(document.rope)
+    for start, end, text in reversed(changes):
+        if not 0 <= start <= end <= previous:
+            raise ValueError("Overlapping language server edits")
+        text.encode()
+        previous = start
+    document.begin(cursor)
+    for start, end, text in reversed(changes):
+        document.replace(start, end, text)
+        if start <= cursor:
+            cursor = start + len(text) + max(0, cursor - end)
+    return cursor
 
 
 def rename_offset(document, position, encoding):
@@ -401,6 +419,31 @@ class Choice:
     apply: Callable[[], None]
 
 
+@dataclass
+class Completion:
+    document: Document
+    revision: int
+    cursor: int
+    deadline: float | None
+    manual: bool
+    choices: list[Choice] = field(default_factory=list)
+    selected: int | None = None
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    server: LanguageServer
+    item: dict
+    start: int
+    end: int
+    severity: int
+
+    @property
+    def message(self):
+        severity = DIAGNOSTIC_SEVERITIES[self.severity - 1]
+        return f"{severity} ({self.server.name}): {' '.join(self.item['message'].split())}"
+
+
 class LanguageWorkspaces:
     def __init__(self, editor):
         self.editor = editor
@@ -489,6 +532,7 @@ class LanguageServices:
         self.servers = []
         self.missing = []
         self.choices = []
+        self.completion = None
         self.revision = None
         self.sent_text = ""
         self.activation = 0
@@ -516,6 +560,129 @@ class LanguageServices:
     @property
     def diagnostics(self):
         return [(server, item) for server in self.servers for item in server.diagnostics(self.uri)]
+
+    def current_diagnostics(self):
+        document = self.buffer.document
+        if self.revision != (document, document.change_count):
+            return []
+        issues = []
+        for server, item in self.diagnostics:
+            synced = server.documents.get(self.uri)
+            if synced is None or synced.text != self.sent_text:
+                continue
+            try:
+                start = document_offset(document, item["range"]["start"], server.encoding)
+                end = document_offset(document, item["range"]["end"], server.encoding)
+                severity = item.get("severity", 1)
+                if type(severity) is int and 1 <= severity <= 4 and end >= start and isinstance(item["message"], str):
+                    issues.append(Diagnostic(server, item, start, end, severity))
+            except (ValueError, IndexError, KeyError, TypeError, OverflowError):
+                continue
+        return sorted(issues, key=lambda issue: (issue.start, issue.severity))
+
+    def diagnostic_results(self):
+        document = self.buffer.document
+        results = []
+        for issue in self.current_diagnostics():
+            row, column = document.coordinates(issue.start)
+            title = f"{row + 1}:{column + 1}  {issue.message}"
+            results.append(Result(title, self.buffer.path_key, row=row, column=column,
+                                  encoding="utf-32", diagnostic=issue))
+        return results
+
+    def schedule_completion(self, *, manual=False):
+        editor = self.editor
+        if editor.recording_register or editor.playback is not None or editor.cursor_insert or editor.block_insert:
+            return
+        if not self.servers:
+            return
+        document = self.buffer.document
+        row, column = document.coordinates(editor.cursor)
+        prefix = document.line(row)[:column]
+        if manual or prefix.endswith(".") or re.search(r"[^\W\d]\w+$", prefix):
+            self.completion = Completion(
+                document, document.change_count, editor.cursor, monotonic() + (0 if manual else 0.15), manual,
+            )
+
+    def active_completion(self):
+        popup = self.completion
+        editor = self.editor
+        if (popup is not None and editor.services is self and editor.mode == "insert"
+                and (popup.document, popup.revision, popup.cursor)
+                == (editor.document, editor.document.change_count, editor.cursor)):
+            return popup
+        return None
+
+    def completion_key(self, key):
+        popup = self.active_completion()
+        if popup is not None and popup.choices:
+            if key in {"<Down>", "<Up>", "<C-n>", "<C-p>"}:
+                step = 1 if key in {"<Down>", "<C-n>"} else -1
+                start = (0 if step < 0 else -1) if popup.selected is None else popup.selected
+                popup.selected = (start + step) % len(popup.choices)
+                return True
+            if key in {"<CR>", "<Tab>"} and popup.selected is not None:
+                self.completion = None
+                try:
+                    popup.choices[popup.selected].apply()
+                except (ValueError, IndexError, TypeError, KeyError, OverflowError) as error:
+                    self.report(str(error))
+                return True
+        self.completion = None
+        if key == "<C-n>":
+            self.schedule_completion(manual=True)
+            return True
+        return key == "<C-e>" and popup is not None
+
+    def poll_completion(self):
+        popup = self.active_completion()
+        if popup is None or popup.deadline is None or monotonic() < popup.deadline:
+            return
+        server = next((server for server in self.servers if (server.capabilities or {}).get("completionProvider")), None)
+        if server is None:
+            if any(server.capabilities is None for server in self.servers):
+                popup.deadline = monotonic() + 0.05
+                return
+            self.completion = None
+            if popup.manual:
+                self.report("No language server supports completion")
+            return
+        popup.deadline = None
+        position = protocol_position(popup.document, popup.cursor, server.encoding)
+
+        def failed(error):
+            if self.active_completion() is popup:
+                self.completion = None
+                if popup.manual:
+                    self.report(error)
+
+        def receive(result):
+            if self.active_completion() is not popup:
+                return
+            try:
+                popup.choices = [
+                    Choice(label, lambda edits=edits: self.apply_insert_completion(edits, server.encoding))
+                    for label, edits in islice(self.completion_edits(position, result, server.encoding), 100)
+                ]
+            except (ValueError, IndexError, TypeError, KeyError, AttributeError, OverflowError) as error:
+                failed(str(error))
+                return
+            if not popup.choices:
+                failed("No completions")
+            elif popup.manual:
+                popup.selected = 0
+
+        try:
+            server.request("textDocument/completion", {"textDocument": {"uri": self.uri}, "position": position},
+                           receive, on_error=failed)
+        except OSError as error:
+            failed(str(error))
+
+    def completion_view(self):
+        popup = self.active_completion()
+        if popup is None or not popup.choices:
+            return None
+        return {"selected": popup.selected, "labels": [choice.title for choice in popup.choices]}
 
     def request_rename(self, picker):
         generation = picker.generation
@@ -647,20 +814,13 @@ class LanguageServices:
             results.sort(key=lambda item: (item.path, item.row, item.column, item.title))
         return results
 
-    def command(self, command):
+    def command(self, command, *, diagnostic=None):
         self.editor.workspaces.poll()
         if self.editor.services is not self:
             return
         if command == "servers":
             active = [server.name for server in self.servers]
             self.report(f"Servers: {', '.join(active) or 'none'}; unavailable: {', '.join(self.missing) or 'none'}")
-            return
-        if command == "diagnostics":
-            self.offer([
-                Choice(f"{server.name}: {item['message']}",
-                        lambda item=item, server=server: self.jump(self.uri, item["range"], server.encoding))
-                for server, item in self.diagnostics
-            ], "No diagnostics")
             return
         if command == "choices":
             self.show_choices()
@@ -684,6 +844,11 @@ class LanguageServices:
             "fix": ("codeAction", "codeActionProvider"),
         }[command]
         servers = self.servers
+        if diagnostic is not None:
+            if diagnostic not in self.current_diagnostics():
+                self.report("Diagnostic changed; reopen the picker")
+                return
+            servers = [diagnostic.server]
         if self.language == "python" and command in {"format", "fix"}:
             servers = sorted(servers, key=lambda server: server.name != "ruff")
         server = next((item for item in servers if (item.capabilities or {}).get(capability)), None)
@@ -701,6 +866,9 @@ class LanguageServices:
             params["position"] = position
         elif command == "format":
             params["options"] = {"tabSize": LANGUAGES[self.language].tab_width, "insertSpaces": True}
+        elif diagnostic is not None:
+            params["range"] = diagnostic.item["range"]
+            params["context"] = {"only": ["quickfix"], "diagnostics": [diagnostic.item]}
         else:
             row = position["line"]
             line = self.editor.document.line(row)
@@ -764,26 +932,10 @@ class LanguageServices:
             else:
                 self.offer(choices, "Definition not found")
         elif command == "complete":
-            entries = result.get("items", []) if isinstance(result, dict) else result or []
-            choices = []
-            doc = self.editor.document
-            offset = document_offset(doc, position, encoding)
-            row, column = doc.coordinates(offset)
-            line = doc.line(row)
-            start = re.search(r"\w*$", line[:column]).start()
-            end = column + re.match(r"\w*", line[column:]).end()
-            default_range = {
-                "start": protocol_position(doc, doc.offset(row, start), encoding),
-                "end": protocol_position(doc, doc.offset(row, end), encoding),
-            }
-            for item in entries:
-                edit = item.get("textEdit") or {"range": default_range,
-                                                "newText": item.get("insertText", item["label"])}
-                edit = {"range": edit.get("range") or edit.get("replace"), "newText": edit["newText"]}
-                if item.get("insertTextFormat") != 2:
-                    edits = [edit, *item.get("additionalTextEdits", [])]
-                    choices.append(Choice(item["label"], lambda edits=edits: self.apply_edits(edits, encoding)))
-            self.offer(choices, "No completions")
+            self.offer([
+                Choice(label, lambda edits=edits: self.apply_edits(edits, encoding))
+                for label, edits in self.completion_edits(position, result, encoding)
+            ], "No completions")
         else:
             choices = []
             for item in result or []:
@@ -792,6 +944,25 @@ class LanguageServices:
                     choices.append(Choice(item["title"],
                                           lambda workspace=workspace: self.apply_workspace(workspace, encoding)))
             self.offer(choices, "No available fixes on this line")
+
+    def completion_edits(self, position, result, encoding):
+        entries = result.get("items", []) if isinstance(result, dict) else result or []
+        doc = self.editor.document
+        offset = document_offset(doc, position, encoding)
+        row, column = doc.coordinates(offset)
+        line = doc.line(row)
+        start = re.search(r"\w*$", line[:column]).start()
+        end = column + re.match(r"\w*", line[column:]).end()
+        default_range = {
+            "start": protocol_position(doc, doc.offset(row, start), encoding),
+            "end": protocol_position(doc, doc.offset(row, end), encoding),
+        }
+        for item in entries:
+            if item.get("insertTextFormat") == 2:
+                continue
+            edit = item.get("textEdit") or {"range": default_range, "newText": item.get("insertText", item["label"])}
+            edit = {"range": edit.get("range") or edit.get("replace"), "newText": edit["newText"]}
+            yield item["label"], [edit, *item.get("additionalTextEdits", [])]
 
     def jump(self, uri, span, encoding, *, remember=False):
         self.editor._jump_location(file_uri_path(uri), span["start"], encoding, remember=remember)
@@ -807,7 +978,7 @@ class LanguageServices:
             edits.extend(change["edits"])
         self.apply_edits(edits, encoding)
 
-    def apply_edits(self, edits, encoding, *, formatting=False):
+    def edit_changes(self, edits, encoding, *, formatting=False):
         doc = self.editor.document
         changes = []
         for edit in edits:
@@ -818,18 +989,20 @@ class LanguageServices:
             if formatting and end == len(doc.rope) and (doc.final_newline or self.editor.config.insert_final_newline):
                 text = text.removesuffix(doc.line_ending)
             changes.append((start, end, text))
-        changes.sort(key=lambda change: change[:2])
-        previous = len(doc.rope)
-        for start, end, _ in reversed(changes):
-            if not 0 <= start <= end <= previous:
-                raise ValueError("Overlapping language server edits")
-            previous = start
+        return changes
+
+    def apply_insert_completion(self, edits, encoding):
+        changes = self.edit_changes(edits, encoding)
+        start, end, text = changes[0]
         cursor = self.editor.cursor
-        doc.begin(cursor)
-        for start, end, text in reversed(changes):
-            doc.replace(start, end, text)
-            if start <= cursor:
-                cursor = start + len(text) + max(0, cursor - end)
-        self.editor.cursor = self.editor._normal_position(cursor)
+        if not start <= cursor <= end:
+            raise ValueError("Completion does not cover the insertion point")
+        self.editor._apply_insert_completion(changes, primary=(start - cursor, end - cursor, text))
+
+    def apply_edits(self, edits, encoding, *, formatting=False):
+        changes = self.edit_changes(edits, encoding, formatting=formatting)
+        doc = self.editor.document
+        cursor = self.editor.cursor
+        self.editor.cursor = self.editor._normal_position(apply_changes(doc, changes, cursor))
         doc.commit(self.editor.cursor)
         self.report("Language server edits applied")

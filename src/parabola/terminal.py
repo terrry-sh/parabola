@@ -29,6 +29,8 @@ SPECIAL = {
     "\x16": "<C-v>",
     "\x0c": "<C-l>",
     "\x04": "<C-d>",
+    "\x05": "<C-e>",
+    "\x06": "<C-f>",
     "\x0e": "<C-n>",
     "\x10": "<C-p>",
 }
@@ -62,7 +64,7 @@ def add(screen, row, column, text, style=0):
 
 
 def draw_line(screen, row, text, left, width, style=0, *, tab_width=8, spans=(), colors=None,
-              selection=None, block=None, carets=()):
+              selection=None, block=None, carets=(), diagnostics=()):
     right = left + width
     eol = 0
     block_left, block_right = block if block is not None else (0, 0)
@@ -73,6 +75,8 @@ def draw_line(screen, row, text, left, width, style=0, *, tab_width=8, spans=(),
             return
         eol = column + cells
         caret_style = curses.A_BOLD | curses.A_UNDERLINE if offset in carets else 0
+        if any(start <= offset < stop for start, stop in diagnostics):
+            caret_style |= curses.A_UNDERLINE
         if block is not None and text[offset] == "\t":
             for cell in range(max(column, left), min(eol, right)):
                 attr = curses.A_REVERSE if block_left <= cell < block_right else 0
@@ -90,8 +94,11 @@ def draw_line(screen, row, text, left, width, style=0, *, tab_width=8, spans=(),
         start, stop = max(eol, left, block_left), min(right, block_right)
         if start < stop:
             add(screen, row, start - left, " " * (stop - start), curses.A_REVERSE)
-    if len(text) in carets and left <= eol < right:
-        add(screen, row, eol - left, " ", curses.A_BOLD | curses.A_UNDERLINE)
+    if left <= eol < right:
+        if len(text) in carets:
+            add(screen, row, eol - left, " ", curses.A_BOLD | curses.A_UNDERLINE)
+        elif any(start <= len(text) < stop for start, stop in diagnostics):
+            add(screen, row, eol - left, " ", curses.A_UNDERLINE)
 
 
 @dataclass
@@ -128,6 +135,28 @@ def draw_picker(screen, picker, height, width):
 
 def key_label(key):
     return "Space" if key == " " else key
+
+
+def draw_completion(screen, popup, row, column, body, width):
+    labels = popup["labels"]
+    below = body - row - 1
+    count = min(6, len(labels), max(row, below))
+    if count <= 0:
+        return
+    selected = popup["selected"]
+    start = max(0, selected - count + 1) if selected is not None else 0
+    visible = labels[start:start + count]
+    menu_width = min(width, 2 + max(sum(cells for _, cells, _, _ in screen_cells(label)) for label in visible))
+    x = min(max(0, column), width - menu_width)
+    y = row + 1 if count <= below else row - count
+    for index, label in enumerate(visible, start):
+        style = curses.A_REVERSE | (curses.A_BOLD if index == selected else curses.A_DIM)
+        add(screen, y, x, " " * menu_width, style)
+        for cell, size, glyph, _ in screen_cells(label):
+            if cell + size >= menu_width:
+                break
+            add(screen, y, x + cell + 1, glyph, style)
+        y += 1
 
 
 def run(screen, editor):
@@ -187,6 +216,7 @@ def run(screen, editor):
         if viewport.top != old_top:
             state = editor.view(viewport.top, body)
         selection = state.get("selection")
+        diagnostic_spans = state.get("diagnostic_spans")
         carets = {}
         for caret_row, caret_column in state.get("extra_cursors", []):
             if (caret_row, caret_column) != (row, column):
@@ -199,8 +229,9 @@ def run(screen, editor):
                 blockwise = selection is not None and selection.get("blockwise", False)
                 draw_line(screen, index, state["lines"][index], viewport.left, width,
                           tab_width=tab_width, spans=spans, colors=colors,
-                          selection=None if blockwise else selected, block=selected if blockwise else None,
-                          carets=carets.get(index + viewport.top, ()))
+                           selection=None if blockwise else selected, block=selected if blockwise else None,
+                           carets=carets.get(index + viewport.top, ()),
+                           diagnostics=diagnostic_spans[index] if diagnostic_spans else ())
             else:
                 add(screen, index, 0, "~", curses.A_DIM)
         if height > 1:
@@ -219,7 +250,7 @@ def run(screen, editor):
             draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
                       0, width, curses.A_REVERSE)
         leader = state.get("leader")
-        status = state["prompt"] or state["status"]
+        status = state["prompt"] or state["status"] or state.get("diagnostic_message", "")
         if leader is None:
             options = [f"{index}. {choice}" for index, choice in enumerate(state["choices"], 1)]
         else:
@@ -229,6 +260,8 @@ def run(screen, editor):
         for row, option in enumerate(options, body - len(options)):
             draw_line(screen, row, option.ljust(width), 0, width, curses.A_REVERSE)
         draw_line(screen, height - 1, status, 0, width)
+        if state.get("completion") is not None:
+            draw_completion(screen, state["completion"], row - viewport.top, cells - viewport.left, body, width)
         if state["prompt"]:
             prompt_width = sum(count for _, count, _, _ in screen_cells(state["prompt"]))
             screen.move(height - 1, min(prompt_width, width - 1))

@@ -7,22 +7,26 @@ from itertools import islice
 from pathlib import Path
 from threading import Event
 from time import monotonic
+from typing import TYPE_CHECKING
 
 import regex
 from pathspec import GitIgnoreSpec
 
 from .document import character_column
 
-LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references", "rename"}
+if TYPE_CHECKING:
+    from .lsp import Diagnostic
+
+LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references", "rename", "diagnostics"}
 FILE_PICKERS = {"files", "project-search"}
 PICKER_COMMANDS = {
     "files": "f", "pick-buffer": "b", "project-search": "/",
-    "symbols": "s", "workspace-symbols": "S", "references": "r",
+    "symbols": "s", "workspace-symbols": "S", "references": "r", "diagnostics": "d",
 }
 PICKER_TITLES = {
     "files": "Files", "pick-buffer": "Buffers", "project-search": "Project search",
     "symbols": "Symbols", "workspace-symbols": "Workspace symbols", "references": "References",
-    "rename": "Rename",
+    "rename": "Rename", "diagnostics": "Diagnostics",
 }
 MATCH_LIMIT = 2_000
 
@@ -113,6 +117,7 @@ class Result:
     preview_row: int = 0
     encoding: str | None = None
     symbol: str | None = None
+    diagnostic: "Diagnostic | None" = None
 
 
 def scan_project(root, hidden, overlays, query, use_regex, cancelled):
@@ -195,6 +200,8 @@ class Picker:
                 marker = "+" if buffer.document.dirty else " "
                 self.items.append(Result(f"{buffer.number}{marker} {name}", path, buffer.number))
             self.filter()
+        elif self.kind == "diagnostics":
+            self.deadline = None
         elif self.kind in LANGUAGE_PICKERS:
             self.generation += 1
             self.waiting = False
@@ -217,6 +224,15 @@ class Picker:
         self.preview = None
 
     def poll(self):
+        if self.kind == "diagnostics":
+            if self.services is None:
+                self.error = "No language server configured for this file"
+            else:
+                items = self.services.diagnostic_results()
+                if items != self.items:
+                    self.items = items
+                    self.filter()
+            return
         if self.kind in LANGUAGE_PICKERS:
             if self.deadline is not None and monotonic() >= self.deadline:
                 self.deadline = None
@@ -270,12 +286,14 @@ class Picker:
             direction = -1 if key in {"<Up>", "<C-p>"} else 1
             self.selected = (self.selected + direction) % max(1, len(self.results))
             self.preview = None
-        elif key in {"<Esc>", "<CR>"}:
-            if key == "<CR>" and (not self.results or (self.kind == "rename" and self.confirm is None)):
+        elif key in {"<Esc>", "<CR>"} or (key == "<C-f>" and self.kind == "diagnostics"):
+            if key != "<Esc>" and (not self.results or (self.kind == "rename" and self.confirm is None)):
                 return
             self.editor.picker = None
             self.close()
-            if key == "<CR>":
+            if key == "<C-f>":
+                self.services.command("fix", diagnostic=self.results[self.selected].diagnostic)
+            elif key == "<CR>":
                 if self.confirm is not None:
                     self.confirm()
                 else:
@@ -351,4 +369,6 @@ class Picker:
             hint += f"  Ctrl-R {'regex' if self.use_regex else 'literal'}"
         if self.kind in FILE_PICKERS:
             hint += f"  Ctrl-D {'all files' if self.hidden else 'hide dotfiles'}"
+        if self.kind == "diagnostics" and self.results:
+            hint += "  Ctrl-F fixes"
         return hint

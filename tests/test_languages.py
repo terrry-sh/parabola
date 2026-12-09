@@ -103,12 +103,25 @@ def test_bundled_ty_ruff_diagnostics_fixes_and_format(tmp_path):
 
     try:
         wait_for(editor, lambda: {server.name for server, _ in editor.services.diagnostics} == {"ty", "ruff"})
-        editor.execute("fix")
+        editor.cursor = editor.document.offset(0, 7)
+        state = editor.view(0, 3)
+        assert [7, 9] in state["diagnostic_spans"][0]
+        assert "ruff" in state["diagnostic_message"]
+        assert "unused" in state["diagnostic_message"]
+        editor.cursor = editor.document.offset(2, 0)
+        for key in (" ", "d", *"unused"):
+            editor.feed(key)
+        wait_for(editor, lambda: editor.picker.results)
+        assert editor.view(0, 24)["picker"]["preview"][0] == "import os"
+        assert editor.document.coordinates(editor.cursor) == (2, 0)
+        editor.feed("<C-f>")
         wait_for(editor, lambda: editor.services.choices)
+        assert editor.document.line(0) == "import os"
         index = next(index for index, choice in enumerate(editor.services.choices, 1)
                      if "Remove unused import" in choice.title)
         editor.execute(f"pick {index}")
         assert editor.document.text == 'x: int = "bad"\ny= 1'
+        assert editor.view(0, 3)["diagnostic_spans"] == [[], []]
         editor.execute("format")
         wait_for(editor, lambda: editor.document.text == 'x: int = "bad"\ny = 1')
         editor.feed("u")
@@ -144,6 +157,69 @@ def test_ty_definition_and_completion(tmp_path):
                      if choice.title == "upper")
         editor.execute(f"pick {index}")
         assert editor.document.line(5) == "x.upper"
+    finally:
+        editor.close()
+
+
+def test_ty_insert_completion_applies_as_part_of_the_insert(tmp_path):
+    path = tmp_path / "example.py"
+    path.write_text('value: str = "hello"\nvalue.\nvalue.\n')
+    editor = Editor(Document.open(path), enable_languages=True)
+    try:
+        editor.cursor = editor.document.offset(1, 5)
+        for key in ("A", *"uppe"):
+            editor.feed(key)
+        wait_for(editor, lambda: "upper" in (editor.view(0, 3)["completion"] or {}).get("labels", []))
+        popup = editor.view(0, 3)["completion"]
+        assert popup["selected"] is None
+        for _ in range(popup["labels"].index("upper") + 1):
+            editor.feed("<C-n>")
+        editor.feed("<CR>")
+        assert editor.mode == "insert"
+        assert editor.view(0, 3)["completion"] is None
+        editor.feed("<Esc>")
+        assert editor.document.line(1) == "value.upper"
+        editor.cursor = editor.document.offset(2, 5)
+        editor.feed(".")
+        assert editor.document.line(2) == "value.upper"
+        editor.feed("u")
+        assert editor.document.line(2) == "value."
+        editor.feed("u")
+        assert editor.document.line(1) == "value."
+    finally:
+        editor.close()
+
+
+def test_insert_completion_ignores_replies_to_obsolete_requests(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("value = 1\n")
+    editor = Editor(Document.open(path), enable_languages=True)
+    try:
+        wait_for(editor, lambda: any((server.capabilities or {}).get("completionProvider")
+                                     for server in editor.services.servers))
+        server = next(server for server in editor.services.servers if server.name == "ty")
+        replies = []
+
+        def request(method, params, callback, *, on_error=None):
+            assert method == "textDocument/completion"
+            replies.append(callback)
+
+        monkeypatch.setattr(server, "request", request)
+        editor.feed("i")
+        editor.feed("<C-n>")
+        wait_for(editor, lambda: len(replies) == 1)
+        editor.feed("x")
+        editor.feed("<C-n>")
+        wait_for(editor, lambda: len(replies) == 2)
+        replies[0]([{"label": "obsolete"}])
+        assert editor.view(0, 3)["completion"] is None
+        replies[1]([{"label": "example"}])
+        assert editor.view(0, 3)["completion"] == {"labels": ["example"], "selected": 0}
+        editor.feed("<C-e>")
+        assert editor.view(0, 3)["completion"] is None
+        editor.feed("<CR>")
+        assert editor.mode == "insert"
+        assert editor.document.text == "x\nvalue = 1"
     finally:
         editor.close()
 

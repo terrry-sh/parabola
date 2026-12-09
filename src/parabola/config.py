@@ -41,6 +41,10 @@ class Config:
         if not isinstance(bindings, dict):
             raise TypeError("keybindings must be a TOML table")
         keys = {name: bindings.get(name, key) for name, key in PICKER_COMMANDS.items()}
+        if "diagnostics" not in bindings and keys["diagnostics"] in (
+            key for name, key in keys.items() if name != "diagnostics"
+        ):
+            del keys["diagnostics"]
         for name, key in {"editor.leader": leader, **keys}.items():
             if not isinstance(key, str) or len(key) != 1 or not key.isprintable():
                 raise ValueError(f"{name} must be one printable key")
