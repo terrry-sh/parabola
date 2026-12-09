@@ -1,6 +1,7 @@
 """The editing session shared by the terminal and other clients."""
 
 from bisect import bisect_left, bisect_right
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -16,8 +17,8 @@ from .config import Config
 from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_state
 from .input import Command, InputEngine
 from .languages import LANGUAGES, Highlighting, detect
-from .lsp import LanguageWorkspaces, ruff_save_text
-from .project import PICKER_COMMANDS, Picker, navigation_root
+from .lsp import LanguageWorkspaces, document_offset, ruff_save_text
+from .project import LANGUAGE_PICKERS, PICKER_COMMANDS, Picker, navigation_root
 
 KEYWORD = regex.compile(r"\w")
 EMOJI = regex.compile(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]")
@@ -141,6 +142,7 @@ class Editor:
         self._next_buffer = 1
         self._buffer = self._add_buffer(document if document is not None else Document())
         self._alternate_buffer = None
+        self._jump_history = deque(maxlen=100)
         self.config = config if config is not None else Config()
         self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
         self.picker = None
@@ -227,10 +229,14 @@ class Editor:
         else:
             self._check_external(buffer)
             self._attach_language(buffer)
+        return buffer
 
     def _activate_buffer(self, target):
         if target is self._buffer:
             return
+        if self.picker is not None and self.picker.kind in LANGUAGE_PICKERS:
+            self.picker.close()
+            self.picker = None
         if self.mode == "insert":
             self._run(Command("finish_insert"))
         current = self._buffer
@@ -350,7 +356,7 @@ class Editor:
         else:
             self._attach_language(buffer)
         if self.picker is not None:
-            if self.picker.kind == "project-search":
+            if self.picker.kind in LANGUAGE_PICKERS or self.picker.kind == "project-search":
                 self.picker.refresh()
             else:
                 self.picker.preview = None
@@ -699,6 +705,8 @@ class Editor:
                 return
             elif command in PICKER_COMMANDS:
                 self._picker(Command("picker", text=command))
+            elif command == "jump-back":
+                self._jump_back()
             elif command in {"complete", "definition", "format", "fix", "diagnostics", "servers", "choices"} or command.startswith("pick "):
                 if self.services is None:
                     self.status = "No language server configured for this file"
@@ -716,6 +724,10 @@ class Editor:
 
     def _open_result(self, result):
         try:
+            if result.encoding is not None:
+                self._jump_location(result.path, {"line": result.row, "character": result.column},
+                                    result.encoding, remember=True, symbol=result.symbol)
+                return
             if result.buffer is not None:
                 self._activate_buffer(self._buffers[result.buffer])
             else:
@@ -724,8 +736,37 @@ class Editor:
                 row = min(result.row, self.document.line_count - 1)
                 self.cursor = self._normal_position(self.document.offset(row, result.column))
                 self.goal_column = None
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, IndexError) as error:
             self.status = str(error)
+
+    def _jump_location(self, path, position, encoding, *, remember, symbol=None):
+        source = self._buffer
+        row, column = source.document.coordinates(self.cursor)
+        target = self.open_path(path, activate=False, must_exist=True)
+        offset = document_offset(target.document, position, encoding)
+        if symbol and symbol.isidentifier():
+            target_row, start = target.document.coordinates(offset)
+            identifier = regex.compile(rf"(?<!\w){regex.escape(symbol)}(?!\w)")
+            match = identifier.search(target.document.line(target_row), pos=start)
+            if match is not None:
+                offset = target.document.offset(target_row, match.start())
+        if remember and (source is not target or offset != self.cursor):
+            self._jump_history.append((source.number, row, column))
+        self._activate_buffer(target)
+        self.cursor = self._normal_position(offset)
+        self.goal_column = None
+
+    def _jump_back(self):
+        while self._jump_history:
+            number, row, column = self._jump_history.pop()
+            target = self._buffers.get(number)
+            if target is not None:
+                self._activate_buffer(target)
+                row = min(row, self.document.line_count - 1)
+                self.cursor = self._normal_position(self.document.offset(row, column))
+                self.goal_column = None
+                return
+        self.status = "No earlier navigation jump"
 
     def _write_buffer(self, buffer, *, force=False):
         document = buffer.document

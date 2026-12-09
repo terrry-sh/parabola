@@ -107,6 +107,11 @@ def test_cross_file_definition_preserves_unsaved_source_buffer(tmp_path):
         wait_for(editor, lambda: editor.document.path == target)
         assert editor.view(0, 2)["cursor"] == [0, 4]
         assert previous_services.servers == editor.services.servers
+        editor.execute("jump-back")
+        assert editor.document.path == source
+        assert editor.document.coordinates(editor.cursor) == (1, 0)
+        editor.execute("definition")
+        wait_for(editor, lambda: editor.document.path == target)
         for key in ["0", "i", *"# unsaved helper", "<CR>", "<Esc>"]:
             editor.feed(key)
         editor.execute("b#")
@@ -118,6 +123,110 @@ def test_cross_file_definition_preserves_unsaved_source_buffer(tmp_path):
         wait_for(editor, lambda: editor.document.path == target)
         assert editor.view(0, 2)["cursor"] == [1, 4]
         assert target.read_text() == "def finish():\n    return 1\n"
+    finally:
+        editor.close()
+
+
+def test_ty_symbol_and_reference_pickers_use_the_active_workspace(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "pyproject.toml").write_text('[project]\nname = "example"\nversion = "0.1.0"\n')
+    source, target = workspace / "example.py", workspace / "helpers.py"
+    source.write_text('from helpers import finish\n"🌍"; pass\n', encoding="utf-8")
+    target.write_text("def finish():\n    return 1\n")
+    (workspace / "unopened.py").write_text("def workspace_match():\n    pass\n")
+    (tmp_path / "outside.py").write_text("def workspace_match_outside():\n    pass\n")
+    editor = Editor(Document.open(source), enable_languages=True, root=tmp_path)
+    try:
+        editor.open_path(target)
+        for key in ["G", "o", *"def unsaved_name():", "<CR>", *"pass", "<Esc>"]:
+            editor.feed(key)
+        editor.execute("b#")
+        for key in ["G", "c", "c", *'"🌍"; finish() # unsaved reference', "<Esc>", "0"]:
+            editor.feed(key)
+        previous_cursor = editor.cursor
+
+        for key in ["\\", "S", *"workspace_match"]:
+            editor.feed(key)
+        wait_for(editor, lambda: editor.picker.results)
+        picker = editor.view(0, 24)["picker"]
+        assert picker["labels"] == ["workspace_match  function  unopened.py:1"]
+        assert picker["preview"] == ["def workspace_match():", "    pass"]
+        assert len(editor.view(0, 24)["buffers"]) == 2
+        editor.feed("<Esc>")
+
+        for key in ["\\", "S", *"unsaved_name"]:
+            editor.feed(key)
+        wait_for(editor, lambda: editor.picker.results)
+        assert "def unsaved_name():" in editor.view(0, 24)["picker"]["preview"]
+        assert editor.document.path == source
+        editor.feed("<CR>")
+        assert editor.document.path == target
+        assert editor.document.coordinates(editor.cursor) == (2, 4)
+
+        for key in ["\\", "s", *"finish"]:
+            editor.feed(key)
+        wait_for(editor, lambda: editor.picker.results)
+        assert editor.view(0, 24)["picker"]["labels"] == ["finish  function  :1"]
+        editor.feed("<CR>")
+        assert editor.document.coordinates(editor.cursor) == (0, 4)
+        for key in ["\\", "r", *"example.py"]:
+            editor.feed(key)
+        wait_for(editor, lambda: editor.picker.results)
+        picker = editor.view(0, 24)["picker"]
+        assert '"🌍"; finish() # unsaved reference' in picker["preview"]
+        assert "example.py:2:6" in picker["labels"]
+        assert all(result.path == source for result in editor.picker.items)
+        editor.feed("<Down>")
+        editor.feed("<CR>")
+        assert editor.document.path == source
+        assert editor.document.coordinates(editor.cursor) == (1, 5)
+        assert editor.document.dirty
+        editor.execute("jump-back")
+        assert editor.document.path == target
+        assert editor.document.coordinates(editor.cursor) == (0, 4)
+        assert editor.document.dirty
+        editor.execute("jump-back")
+        assert editor.document.coordinates(editor.cursor)[0] == 2
+        editor.execute("jump-back")
+        assert editor.document.path == source
+        assert editor.cursor == previous_cursor
+    finally:
+        editor.close()
+
+
+def test_workspace_symbol_picker_discards_obsolete_responses(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("def name(): pass\n")
+    editor = Editor(Document.open(path), enable_languages=True)
+    try:
+        wait_for(editor, lambda: any((server.capabilities or {}).get("workspaceSymbolProvider")
+                                     for server in editor.services.servers))
+        server = next(server for server in editor.services.servers if server.name == "ty")
+        callbacks = {}
+
+        def request(method, params, callback, *, on_error):
+            assert method == "workspace/symbol"
+            callbacks[params["query"]] = callback, on_error
+
+        monkeypatch.setattr(server, "request", request)
+        editor.execute("workspace-symbols")
+        editor.feed("a")
+        wait_for(editor, lambda: "a" in callbacks)
+        editor.feed("b")
+        wait_for(editor, lambda: "ab" in callbacks)
+        callbacks["ab"][0]([])
+        callbacks["a"][0]([{"name": "obsolete"}])
+        callbacks["a"][1]("Outdated request error")
+        assert editor.picker.error == "No matching workspace symbols"
+
+        editor.feed("c")
+        wait_for(editor, lambda: "abc" in callbacks)
+        editor.feed("<Esc>")
+        editor.execute("pick-buffer")
+        callbacks["abc"][0]([])
+        assert editor.picker.kind == "pick-buffer"
+        assert editor.picker.results
     finally:
         editor.close()
 

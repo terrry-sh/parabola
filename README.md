@@ -18,6 +18,9 @@ Run `parabola .` from a project to open its file picker (or `uv run parabola /pa
 | `\f` | `:files` | Find files under the navigation root |
 | `\b` | `:pick-buffer` | Switch between open buffers |
 | `\/` | `:project-search` | Find text across the project |
+| `\s` | `:symbols` | Browse symbols in the current file |
+| `\S` | `:workspace-symbols` | Find symbols by name in the active language workspace |
+| `\r` | `:references` | Find usages of the symbol under the cursor |
 
 Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview, and press Enter to open or Escape to cancel. Project discovery honors nested `.gitignore` rules. Ctrl-D toggles dotfiles; Ctrl-R toggles regex search in the project search picker. Search defaults to literal text and uses unsaved in-project buffers in place of their disk contents. No `rg`, `fd`, or `fzf` installation is required.
 
@@ -50,6 +53,9 @@ leader = " "  # Optional; bare Space normally moves right like l.
 files = "f"
 pick-buffer = "b"
 project-search = "/"
+symbols = "s"
+workspace-symbols = "S"
+references = "r"
 ```
 
 ## Language features
@@ -57,6 +63,8 @@ project-search = "/"
 Python, Rust, Markdown, YAML, TOML, and JSON have built-in Tree-sitter highlighting. Python uses bundled ty for type checking and code intelligence and Ruff for lint diagnostics, fixes, and formatting. The other built-in languages discover `rust-analyzer`, `marksman`, `yaml-language-server`, `taplo`, and `vscode-json-language-server` on `PATH`.
 
 Language servers stay running per workspace and receive edits from hidden buffers. Python can use a nearer `pyproject.toml` than the navigation root. To run Ruff on save, opt into either `format-on-save = true` or `fix-on-save = true` under `[language.python]`. Both default to off; when both are enabled, safe fixes run before formatting.
+
+Symbol and reference pickers use the active language server. Type a name to query the workspace symbol picker. References exclude the declaration, and previews show unsaved text when the target is already open. Use `:jump-back` after a symbol, reference, or definition jump to return to the previous buffer and position.
 
 Use `:servers` to see available servers, `:diagnostics` to list problems, `:complete` to list completions, `:definition` to jump, `:fix` to list fixes on the cursor line, and `:format` to format. Select an offered item with `:pick N`. An alternative Python server can replace ty while retaining Ruff:
 

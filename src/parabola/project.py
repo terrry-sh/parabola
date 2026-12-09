@@ -11,8 +11,18 @@ from time import monotonic
 import regex
 from pathspec import GitIgnoreSpec
 
-PICKER_COMMANDS = {"files": "f", "pick-buffer": "b", "project-search": "/"}
-PICKER_TITLES = {"files": "Files", "pick-buffer": "Buffers", "project-search": "Project search"}
+from .document import character_column
+
+LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references"}
+FILE_PICKERS = {"files", "project-search"}
+PICKER_COMMANDS = {
+    "files": "f", "pick-buffer": "b", "project-search": "/",
+    "symbols": "s", "workspace-symbols": "S", "references": "r",
+}
+PICKER_TITLES = {
+    "files": "Files", "pick-buffer": "Buffers", "project-search": "Project search",
+    "symbols": "Symbols", "workspace-symbols": "Workspace symbols", "references": "References",
+}
 MATCH_LIMIT = 2_000
 
 
@@ -100,6 +110,8 @@ class Result:
     column: int = 0
     preview: tuple[str, ...] = ()
     preview_row: int = 0
+    encoding: str | None = None
+    symbol: str | None = None
 
 
 def scan_project(root, hidden, overlays, query, use_regex, cancelled):
@@ -152,6 +164,10 @@ class Picker:
         self.deadline = None
         self.cancelled = None
         self.preview = None
+        self.labels = {}
+        self.services = editor.services if kind in LANGUAGE_PICKERS else None
+        self.generation = 0
+        self.waiting = False
         self.refresh()
 
     def close(self):
@@ -162,6 +178,7 @@ class Picker:
         self.close()
         self.items = []
         self.error = ""
+        self.labels.clear()
         self.filter()
         if self.kind == "pick-buffer":
             for buffer in self.editor._buffers.values():
@@ -175,13 +192,20 @@ class Picker:
                 marker = "+" if buffer.document.dirty else " "
                 self.items.append(Result(f"{buffer.number}{marker} {name}", path, buffer.number))
             self.filter()
+        elif self.kind in LANGUAGE_PICKERS:
+            self.generation += 1
+            self.waiting = False
+            if self.kind != "workspace-symbols" or self.query.strip():
+                self.deadline = monotonic() + (0.15 if self.kind == "workspace-symbols" else 0)
+            else:
+                self.deadline = None
         elif self.kind == "files" or self.query:
             self.deadline = monotonic() + (0.15 if self.kind == "project-search" else 0)
         else:
             self.deadline = None
 
     def filter(self):
-        if self.kind == "project-search":
+        if self.kind in {"project-search", "workspace-symbols"}:
             self.results = self.items
         else:
             terms = self.query.casefold().split()
@@ -190,6 +214,17 @@ class Picker:
         self.preview = None
 
     def poll(self):
+        if self.kind in LANGUAGE_PICKERS:
+            if self.deadline is not None and monotonic() >= self.deadline:
+                self.deadline = None
+                self.waiting = True
+                if self.services is None:
+                    self.receive(self.generation, [], "No language server configured for this file")
+                elif self.services is not self.editor.services:
+                    self.receive(self.generation, [], "Buffer changed; reopen the picker")
+                elif not self.services.request_locations(self):
+                    self.deadline = monotonic() + 0.05
+            return
         future = self.editor._picker_future
         if future is not None:
             if not future.done():
@@ -213,6 +248,12 @@ class Picker:
             self.scan, self.editor.root, self.hidden, overlays, query, self.use_regex, self.cancelled,
         )
 
+    def receive(self, generation, items, error=""):
+        if self.editor.picker is self and self.generation == generation:
+            self.items, self.error = items, error
+            self.waiting = False
+            self.filter()
+
     @staticmethod
     def scan(root, hidden, overlays, query, use_regex, cancelled):
         try:
@@ -232,7 +273,7 @@ class Picker:
             self.close()
             if key == "<CR>":
                 self.editor._open_result(self.results[self.selected])
-        elif key == "<C-d>" and self.kind != "pick-buffer":
+        elif key == "<C-d>" and self.kind in FILE_PICKERS:
             self.hidden = not self.hidden
             self.refresh()
         elif key == "<C-r>" and self.kind == "project-search":
@@ -240,23 +281,38 @@ class Picker:
             self.refresh()
         elif key == "<BS>" or len(key) == 1:
             self.query = self.query[:-1] if key == "<BS>" else self.query + key
-            if self.kind == "project-search":
+            if self.kind in {"project-search", "workspace-symbols"}:
                 self.refresh()
             else:
                 self.filter()
 
     def read_preview(self, result):
-        if result.row is not None:
+        if result.row is not None and result.encoding is None:
             return result.preview, result.preview_row
+        start = max(0, (result.row or 0) - 3)
+        preview_row = result.row - start if result.row is not None else None
         for buffer in self.editor._buffers.values():
             if buffer.number == result.buffer or (result.path is not None and result.path == buffer.path_key):
                 doc = buffer.document
-                return [doc.line(row) for row in range(min(doc.line_count, 8))], None
+                return [doc.line(row) for row in range(start, min(doc.line_count, start + 8))], preview_row
         try:
             with result.path.open(encoding="utf-8") as stream:
-                return [line.rstrip("\n") for line in islice(stream, 8)], None
+                return [line.rstrip("\n") for line in islice(stream, start, start + 8)], preview_row
         except (OSError, UnicodeError) as error:
             return [str(error)], None
+
+    def reference_label(self, result):
+        if result not in self.labels:
+            lines, row = self.read_preview(result)
+            label = result.title
+            if row is not None and row < len(lines):
+                try:
+                    column = character_column(lines[row], result.column, result.encoding)
+                    label = f"{label}:{column + 1}"
+                except ValueError:
+                    pass
+            self.labels[result] = label
+        return self.labels[result]
 
     def view(self, height):
         count = max(1, height // 2)
@@ -264,12 +320,13 @@ class Picker:
         if self.results and self.preview is None:
             self.preview = self.read_preview(self.results[self.selected])
         preview, preview_row = self.preview or ([], None)
-        pending = self.deadline is not None or (self.cancelled is not None
+        pending = self.waiting or self.deadline is not None or (self.cancelled is not None
                    and not self.cancelled.is_set() and self.editor._picker_future is not None)
+        visible = self.results[start:start + count]
         return {
             "title": PICKER_TITLES[self.kind],
             "query": self.query,
-            "labels": [item.title for item in self.results[start:start + count]],
+            "labels": [self.reference_label(item) if self.kind == "references" else item.title for item in visible],
             "selected": self.selected - start,
             "preview": list(preview),
             "preview_row": preview_row,
@@ -277,10 +334,12 @@ class Picker:
         }
 
     def hint(self):
+        if self.kind == "workspace-symbols" and not self.query.strip():
+            return "Type a symbol name  Esc cancel"
         count = f"{len(self.results)}" + ("+" if self.kind == "project-search" and len(self.results) == MATCH_LIMIT else "")
         hint = f"{count} results  ↑/↓ select  Enter open  Esc cancel"
         if self.kind == "project-search":
             hint += f"  Ctrl-R {'regex' if self.use_regex else 'literal'}"
-        if self.kind != "pick-buffer":
+        if self.kind in FILE_PICKERS:
             hint += f"  Ctrl-D {'all files' if self.hidden else 'hide dotfiles'}"
         return hint

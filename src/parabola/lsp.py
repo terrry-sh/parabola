@@ -12,16 +12,21 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 from urllib.parse import unquote, urlparse
 
+from .document import character_column, utf_units
 from .languages import LANGUAGES, resolve_server
-from .project import navigation_root
+from .project import Result, navigation_root
 
-
-def utf_units(text, encoding):
-    if encoding == "utf-8":
-        return len(text.encode())
-    if encoding == "utf-32":
-        return len(text)
-    return len(text.encode("utf-16-le")) // 2
+LOCATION_REQUESTS = {
+    "symbols": ("textDocument/documentSymbol", "documentSymbolProvider", "No symbols in this file"),
+    "workspace-symbols": ("workspace/symbol", "workspaceSymbolProvider", "No matching workspace symbols"),
+    "references": ("textDocument/references", "referencesProvider", "No references found"),
+}
+SYMBOL_KINDS = (
+    "", "file", "module", "namespace", "package", "class", "method", "property", "field",
+    "constructor", "enum", "interface", "function", "variable", "constant", "string", "number",
+    "boolean", "array", "object", "key", "null", "enum member", "struct", "event", "operator",
+    "type parameter",
+)
 
 
 def protocol_position(document, offset, encoding):
@@ -33,17 +38,32 @@ def document_offset(document, position, encoding):
     row, target = position["line"], position["character"]
     if row == document.line_count and target == 0:
         return len(document.rope)
-    line = document.line(row)
-    if target < 0:
-        raise ValueError("negative LSP column")
-    units = 0
-    for column, char in enumerate(line):
-        if units == target:
-            return document.offset(row, column)
-        units += utf_units(char, encoding)
-        if units > target:
-            raise ValueError("LSP position splits a character")
-    return document.line_end(row)
+    column = character_column(document.line(row), target, encoding)
+    return document.offset(row, column)
+
+
+def file_uri_path(uri):
+    target = urlparse(uri)
+    if target.scheme != "file" or target.netloc not in {"", "localhost"}:
+        raise ValueError("Location is not a local file")
+    return Path(unquote(target.path))
+
+
+def symbol_locations(entries, uri, parent=""):
+    for item in entries:
+        name = item["name"]
+        container = item.get("containerName") or parent
+        qualified = f"{container}.{name}" if container else name
+        kind = item.get("kind", 0)
+        title = f"{qualified}  {SYMBOL_KINDS[kind]}" if 0 < kind < len(SYMBOL_KINDS) else qualified
+        location = item.get("location")
+        # Flat symbol results can point at the full declaration instead of its name.
+        symbol = name if location is not None else None
+        if location is None:
+            location = {"uri": uri, "range": item["selectionRange"]}
+        if "range" in location:
+            yield title, location, symbol
+        yield from symbol_locations(item.get("children", ()), uri, qualified)
 
 
 def workspace_root(path, language, root=None):
@@ -98,6 +118,7 @@ class SyncedDocument:
 class LanguageServer:
     def __init__(self, name, command, root):
         self.name = name
+        self.root = root
         env = os.environ.copy()
         active = env.get("VIRTUAL_ENV")
         if name == "ty" and active:
@@ -124,6 +145,7 @@ class LanguageServer:
                 "textDocument": {
                     "completion": {"completionItem": {"snippetSupport": False}},
                     "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                 },
             },
         }
@@ -157,11 +179,11 @@ class LanguageServer:
         self.process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
         self.process.stdin.flush()
 
-    def request(self, method, params, callback):
+    def request(self, method, params, callback, *, on_error=None):
         identifier = self.next_id
         self.next_id += 1
         self.send(id=identifier, method=method, params=params)
-        self.callbacks[identifier] = callback
+        self.callbacks[identifier] = callback, on_error
 
     def notify(self, method, params):
         self.send(method=method, params=params)
@@ -194,9 +216,10 @@ class LanguageServer:
                     else:
                         self.send(id=identifier, error={"code": -32601, "message": "Method not supported"})
             else:
-                callback = self.callbacks.pop(message.get("id"), None)
+                callback, on_error = self.callbacks.pop(message.get("id"), (None, None))
                 if "error" in message:
-                    report(f"{self.name}: {message['error']['message']}")
+                    error = f"{self.name}: {message['error']['message']}"
+                    (on_error or report)(error)
                 elif callback is not None:
                     callback(message.get("result"))
 
@@ -262,6 +285,10 @@ class LanguageServer:
         finally:
             self.process.stdin.close()
             self.process.stdout.close()
+            for _, on_error in self.callbacks.values():
+                if on_error is not None:
+                    on_error(f"{self.name}: server stopped")
+            self.callbacks.clear()
 
 
 @dataclass
@@ -386,6 +413,78 @@ class LanguageServices:
     def diagnostics(self):
         return [(server, item) for server in self.servers for item in server.diagnostics(self.uri)]
 
+    def request_locations(self, picker):
+        method, capability, empty = LOCATION_REQUESTS[picker.kind]
+        server = next((item for item in self.servers if (item.capabilities or {}).get(capability)), None)
+        generation = picker.generation
+
+        def failed(error):
+            picker.receive(generation, [], error)
+
+        if server is None:
+            if any(item.capabilities is None for item in self.servers):
+                return False
+            failed(f"No language server supports {picker.kind}; see :servers")
+            return True
+        self.editor.workspaces.sync()
+        if server not in self.servers:
+            failed(f"{server.name}: server stopped")
+            return True
+
+        doc = self.buffer.document
+        revision = doc.change_count
+        params = {"textDocument": {"uri": self.uri}}
+        if picker.kind == "workspace-symbols":
+            params = {"query": picker.query.strip()}
+        elif picker.kind == "references":
+            params["position"] = protocol_position(doc, self.editor.cursor, server.encoding)
+            params["context"] = {"includeDeclaration": False}
+
+        def receive(entries):
+            if self.editor.picker is not picker or picker.generation != generation:
+                return
+            if self.editor.services is not self or self.buffer.document is not doc or doc.change_count != revision:
+                failed("Document changed; reopen the picker")
+                return
+            items = self.location_results(picker.kind, entries or [], server)
+            picker.receive(generation, items, "" if items else empty)
+
+        try:
+            server.request(method, params, receive, on_error=failed)
+        except OSError as error:
+            failed(str(error))
+        return True
+
+    def location_results(self, kind, entries, server):
+        references = kind == "references"
+        locations = (("", item, None) for item in entries) if references else symbol_locations(entries, self.uri)
+        results = []
+        seen = set()
+        for name, location, symbol in locations:
+            try:
+                path = file_uri_path(location["uri"])
+            except ValueError:
+                continue
+            if kind != "symbols" and not path.is_relative_to(server.root):
+                continue
+            position = location["range"]["start"]
+            row, column = position["line"], position["character"]
+            key = path, row, column, name
+            if key in seen:
+                continue
+            seen.add(key)
+            relative = path.relative_to(server.root) if path.is_relative_to(server.root) else path
+            if references:
+                title = f"{relative}:{row + 1}"
+            elif kind == "workspace-symbols":
+                title = f"{name}  {relative}:{row + 1}"
+            else:
+                title = f"{name}  :{row + 1}"
+            results.append(Result(title, path, row=row, column=column, encoding=server.encoding, symbol=symbol))
+        if kind != "workspace-symbols":
+            results.sort(key=lambda item: (item.path, item.row, item.column, item.title))
+        return results
+
     def command(self, command):
         self.editor.workspaces.poll()
         if self.editor.services is not self:
@@ -397,7 +496,7 @@ class LanguageServices:
         if command == "diagnostics":
             self.offer([
                 Choice(f"{server.name}: {item['message']}",
-                       lambda item=item, server=server: self.jump(self.uri, item["range"], server.encoding))
+                        lambda item=item, server=server: self.jump(self.uri, item["range"], server.encoding))
                 for server, item in self.diagnostics
             ], "No diagnostics")
             return
@@ -497,7 +596,7 @@ class LanguageServices:
                 uri = item.get("targetUri") or item["uri"]
                 span = item.get("targetSelectionRange") or item["range"]
                 choices.append(Choice(unquote(urlparse(uri).path),
-                                      lambda uri=uri, span=span: self.jump(uri, span, encoding)))
+                                       lambda uri=uri, span=span: self.jump(uri, span, encoding, remember=True)))
             if len(choices) == 1:
                 choices[0].apply()
             else:
@@ -532,14 +631,8 @@ class LanguageServices:
                                           lambda workspace=workspace: self.apply_workspace(workspace, encoding)))
             self.offer(choices, "No available fixes on this line")
 
-    def jump(self, uri, span, encoding):
-        if uri != self.uri:
-            target = urlparse(uri)
-            if target.scheme != "file" or target.netloc not in {"", "localhost"}:
-                raise ValueError("Definition is not a local file")
-            self.editor.open_path(Path(unquote(target.path)))
-        offset = document_offset(self.editor.document, span["start"], encoding)
-        self.editor.cursor = self.editor._normal_position(offset)
+    def jump(self, uri, span, encoding, *, remember=False):
+        self.editor._jump_location(file_uri_path(uri), span["start"], encoding, remember=remember)
 
     def apply_workspace(self, workspace, encoding):
         edits = workspace.get("changes", {})

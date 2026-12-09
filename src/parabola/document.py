@@ -15,6 +15,27 @@ from ._rope import Rope
 GRAPHEME = regex.compile(r"\X")
 
 
+def utf_units(text, encoding):
+    if encoding == "utf-8":
+        return len(text.encode())
+    if encoding == "utf-32":
+        return len(text)
+    return len(text.encode("utf-16-le")) // 2
+
+
+def character_column(line, target, encoding):
+    if target < 0:
+        raise ValueError("negative LSP column")
+    units = 0
+    for column, char in enumerate(line):
+        if units == target:
+            return column
+        units += utf_units(char, encoding)
+        if units > target:
+            raise ValueError("LSP position splits a character")
+    return len(line)
+
+
 def disk_signature(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
