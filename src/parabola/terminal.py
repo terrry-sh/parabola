@@ -33,6 +33,7 @@ SPECIAL = {
     "\x06": "<C-f>",
     "\x0e": "<C-n>",
     "\x10": "<C-p>",
+    "\x15": "<C-u>",
 }
 
 
@@ -148,7 +149,8 @@ def draw_completion(screen, popup, row, column, body, width):
     visible = labels[start:start + count]
     menu_width = min(width, 2 + max(sum(cells for _, cells, _, _ in screen_cells(label)) for label in visible))
     x = min(max(0, column), width - menu_width)
-    y = row + 1 if count <= below else row - count
+    side = "below" if count <= below else "above"
+    y = row + 1 if side == "below" else row - count
     for index, label in enumerate(visible, start):
         style = curses.A_REVERSE | (curses.A_BOLD if index == selected else curses.A_DIM)
         add(screen, y, x, " " * menu_width, style)
@@ -157,6 +159,75 @@ def draw_completion(screen, popup, row, column, body, width):
                 break
             add(screen, y, x + cell + 1, glyph, style)
         y += 1
+    return side
+
+
+def draw_documentation(screen, popup, row, column, body, width, completion_side, colors):
+    above, below = row, body - row - 1
+    signature = popup["kind"] == "signature"
+    side = "above" if signature or above > below else "below"
+    if completion_side is not None:
+        side = "above" if completion_side == "below" else "below"
+    elif (above if side == "above" else below) < 2:
+        side = "below" if side == "above" else "above"
+    room = min(10, above if side == "above" else below)
+    if room <= 0:
+        return
+    title = ""
+    if popup["count"] > 1:
+        title = f"{popup['selected'] + 1}/{popup['count']}  {popup['server']}  Alt-P/Alt-N".strip()
+    content_width = max((sum(size for _, size, _, _ in screen_cells(line)) for line in popup["lines"]), default=0)
+    menu_width = min(72, width, 1 + max(content_width, len(title)))
+    left = min(max(0, column), width - menu_width)
+    rows = []
+    offset = 0
+    for index, line in enumerate(popup["lines"]):
+        if index >= popup["scroll"]:
+            cells = []
+            right = 0
+            for cell, size, glyph, char in screen_cells(line):
+                if cell + size - right >= menu_width:
+                    rows.append(cells)
+                    if len(rows) == room:
+                        break
+                    cells = []
+                    right = cell
+                strong = popup["active"] and popup["active"][0] <= offset + char < popup["active"][1]
+                name = next((name for start, end, name in popup["spans"][index] if start <= char < end), None)
+                style = colors.get(name, 0) | (curses.A_BOLD | curses.A_UNDERLINE if strong else 0)
+                cells.append((cell - right, glyph, style))
+            rows.append(cells)
+        offset += len(line) + 1
+        if len(rows) >= room:
+            break
+    if title and room > 1:
+        rows.insert(0, [(index, char, curses.A_DIM) for index, char in enumerate(title[:menu_width])])
+    rows = rows[:room]
+    top = row - len(rows) if side == "above" else row + 1
+    for index, cells in enumerate(rows, top):
+        add(screen, index, left, " " * menu_width, curses.A_REVERSE)
+        for cell, glyph, style in cells:
+            add(screen, index, left + cell, glyph, curses.A_REVERSE | style)
+
+
+def read_key(screen, can_cycle):
+    key = screen.get_wch()
+    if key != "\x1b" or not can_cycle:
+        return key_event(key)
+    screen.timeout(0)
+    try:
+        following = screen.get_wch()
+    except curses.error:
+        return "<Esc>"
+    finally:
+        screen.timeout(50)
+    if following in {"n", "p"}:
+        return f"<A-{following}>"
+    if isinstance(following, str):
+        curses.unget_wch(following)
+    else:
+        curses.ungetch(following)
+    return "<Esc>"
 
 
 def run(screen, editor):
@@ -190,6 +261,12 @@ def run(screen, editor):
     }.items():
         colors[style] = colors.get(base, 0) | curses.A_BOLD
     colors.update({"parameter": colors.get("comment", 0), "member": curses.A_BOLD, "method": colors["function"]})
+    colors.update({
+        "heading": colors["type"], "strong": curses.A_BOLD,
+        "emphasis": getattr(curses, "A_ITALIC", curses.A_UNDERLINE),
+        "link": curses.A_UNDERLINE, "strike": curses.A_DIM,
+        "code": colors.get("string", 0), "quote": curses.A_DIM,
+    })
     viewport = Viewport()
     viewports = {}
     buffer = None
@@ -260,8 +337,13 @@ def run(screen, editor):
         for row, option in enumerate(options, body - len(options)):
             draw_line(screen, row, option.ljust(width), 0, width, curses.A_REVERSE)
         draw_line(screen, height - 1, status, 0, width)
+        popup_row, popup_column = row - viewport.top, cells - viewport.left
+        completion_side = None
         if state.get("completion") is not None:
-            draw_completion(screen, state["completion"], row - viewport.top, cells - viewport.left, body, width)
+            completion_side = draw_completion(screen, state["completion"], popup_row, popup_column, body, width)
+        documentation = state.get("documentation")
+        if documentation is not None:
+            draw_documentation(screen, documentation, popup_row, popup_column, body, width, completion_side, colors)
         if state["prompt"]:
             prompt_width = sum(count for _, count, _, _ in screen_cells(state["prompt"]))
             screen.move(height - 1, min(prompt_width, width - 1))
@@ -272,7 +354,7 @@ def run(screen, editor):
             draw_picker(screen, state["picker"], height, width)
         screen.refresh()
         try:
-            key = key_event(screen.get_wch())
+            key = read_key(screen, documentation is not None and documentation["count"] > 1)
         except KeyboardInterrupt:
             key = "<Esc>"
         except curses.error:

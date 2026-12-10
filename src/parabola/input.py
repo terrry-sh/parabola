@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 DEFAULT_LEADER = " "
+VISUAL_LEADER_COMMANDS = {"hover", "code-actions"}
 
 
 @dataclass(frozen=True)
@@ -69,12 +70,16 @@ class InputEngine:
 
         visual = mode.startswith("visual")
         if key == "<Esc>":
+            leader_pending = self.prefix == "leader"
             self.reset()
-            return Command("visual_exit") if visual else None
+            return Command("visual_exit") if visual and not leader_pending else None
         if self.prefix == "leader":
             self.reset()
-            return Command("picker", text=self.bindings[key]) if key in self.bindings else None
-        if not visual and not self.operator and not self.prefix and key == self.leader:
+            command = self.bindings.get(key)
+            if command and (not visual or command in VISUAL_LEADER_COMMANDS):
+                return Command("leader_command", text=command)
+            return None
+        if not self.operator and not self.prefix and key == self.leader:
             self.prefix = "leader"
             return None
         if self.prefix in {"q", "@"}:

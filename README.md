@@ -13,7 +13,7 @@ uv run parabola notes.txt
 
 Run `parabola .` from a project to open its file picker (or `uv run parabola /path/to/project` from this checkout). A file launch opens the file directly and roots navigation at its nearest Git checkout or its parent directory.
 
-Press Space in Normal mode to show the leader menu, then press a listed key to open its picker. Escape closes the menu.
+Press Space in Normal mode to show the leader menu, then press a listed key to run its command. Escape closes the menu.
 
 | Default keys | Command | Action |
 | --- | --- | --- |
@@ -24,6 +24,8 @@ Press Space in Normal mode to show the leader menu, then press a listed key to o
 | `Space S` | `:workspace-symbols` | Find symbols by name in the active language workspace |
 | `Space r` | `:references` | Find usages of the symbol under the cursor |
 | `Space d` | `:diagnostics` | Browse problems in the current file |
+| `Space k` | `:hover` | Show type information and documentation under the cursor |
+| `Space a` | `:code-actions` | Preview and apply code actions at the cursor or for a Visual selection |
 
 Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview, and press Enter to open or Escape to cancel. Project discovery honors nested `.gitignore` rules. Ctrl-D toggles dotfiles; Ctrl-R toggles regex search in the project search picker. Search defaults to literal text and uses unsaved in-project buffers in place of their disk contents. No `rg`, `fd`, or `fzf` installation is required.
 
@@ -62,6 +64,8 @@ symbols = "s"
 workspace-symbols = "S"
 references = "r"
 diagnostics = "d"
+hover = "k"
+code-actions = "a"
 ```
 
 ## Language features
@@ -76,7 +80,9 @@ Symbol and reference pickers use the active language server. Type a name to quer
 
 Put the cursor on a symbol and run `:rename new_name` to preview the language server's edits across the workspace. Use Up/Down to review the edits, Enter to apply them all, or Escape to cancel. Affected files become modified buffers, including files that weren't open. Each affected buffer gets one undo step. Use `:wa` when you're ready to write the changes to disk.
 
-Diagnostics underline the affected text and show their message when the cursor is on it. In the diagnostics picker, Enter jumps to the selected problem and Ctrl-F lists fixes for it. Use `:pick N` to apply a fix.
+Diagnostics underline the affected text and show their message when the cursor is on it. In the diagnostics picker, Enter jumps to the selected problem and Ctrl-F opens its code actions. Browse the edit previews and press Enter to apply an action or Escape to cancel.
+
+Hover documentation and signature help render Markdown with syntax-highlighted code. Scroll hover with Ctrl-U/Ctrl-D, and use Alt-P/Alt-N to cycle through language-server responses or signature overloads. Signature help opens automatically while typing a call and highlights the active parameter.
 
 In Insert mode, completions appear near the cursor as you type. Use Up/Down or Ctrl-P/Ctrl-N to select an item, then Enter or Tab to accept it. Ctrl-N requests suggestions on demand and Ctrl-E dismisses the popup. Enter and Tab keep their normal Insert-mode behavior until you select a suggestion.
 

@@ -4,6 +4,7 @@ import pytest
 
 from parabola.config import Config
 from parabola.document import Document
+from parabola.documentation import documentation_page
 from parabola.editor import Editor
 from parabola.languages import Highlighting, detect
 
@@ -115,11 +116,14 @@ def test_bundled_ty_ruff_diagnostics_fixes_and_format(tmp_path):
         assert editor.view(0, 24)["picker"]["preview"][0] == "import os"
         assert editor.document.coordinates(editor.cursor) == (2, 0)
         editor.feed("<C-f>")
-        wait_for(editor, lambda: editor.services.choices)
+        wait_for(editor, lambda: editor.picker.results)
         assert editor.document.line(0) == "import os"
-        index = next(index for index, choice in enumerate(editor.services.choices, 1)
-                     if "Remove unused import" in choice.title)
-        editor.execute(f"pick {index}")
+        index = next(index for index, item in enumerate(editor.picker.results)
+                     if "Remove unused import" in item.title)
+        for _ in range(index):
+            editor.feed("<Down>")
+        assert "-import os" in editor.view(0, 24)["picker"]["preview"]
+        editor.feed("<CR>")
         assert editor.document.text == 'x: int = "bad"\ny= 1'
         assert editor.view(0, 3)["diagnostic_spans"] == [[], []]
         editor.execute("format")
@@ -157,6 +161,175 @@ def test_ty_definition_and_completion(tmp_path):
                      if choice.title == "upper")
         editor.execute(f"pick {index}")
         assert editor.document.line(5) == "x.upper"
+    finally:
+        editor.close()
+
+
+def test_ty_hover_and_signature_help_follow_the_cursor(tmp_path):
+    path = tmp_path / "example.py"
+    path.write_text('def greet(name: str, punctuation: str = "!") -> str:\n'
+                    '    """Return a greeting."""\n'
+                    '    return name + punctuation\n\n'
+                    'greet\n')
+    editor = Editor(Document.open(path), enable_languages=True)
+    try:
+        editor.cursor = editor.document.offset(4, 0)
+        editor.feed(" ")
+        editor.feed("k")
+        wait_for(editor, lambda: editor.view(0, 6)["documentation"])
+        hover = editor.view(0, 6)["documentation"]
+        assert hover["kind"] == "hover"
+        assert "Return a greeting." in hover["lines"]
+        assert [0, 3, "keyword"] in hover["spans"][0]
+        assert any(style == "parameter" for row in hover["spans"] for _, _, style in row)
+        editor.feed("<C-d>")
+        assert editor.view(0, 6)["documentation"]["scroll"] > 0
+        editor.feed("<C-u>")
+        assert editor.view(0, 6)["documentation"]["scroll"] == 0
+        editor.feed("<Esc>")
+        assert editor.view(0, 6)["documentation"] is None
+
+        def active_parameter():
+            popup = editor.view(0, 6)["documentation"]
+            if popup and popup["active"]:
+                start, end = popup["active"]
+                return popup["lines"][0][start:end]
+            return ""
+
+        editor.feed("A")
+        editor.feed("(")
+        wait_for(editor, lambda: active_parameter() == "name: str")
+        for key in '"Ada",':
+            editor.feed(key)
+        wait_for(editor, lambda: active_parameter().startswith("punctuation: str"))
+        editor.feed("<Esc>")
+        assert editor.view(0, 6)["documentation"] is None
+    finally:
+        editor.close()
+
+
+def test_markdown_documentation_formats_prose_and_highlights_fenced_code():
+    text = "# Tip\n\nUse **names** and `tags`.\n\n- Check the type\n\n```py\nasync def café():\n    pass\n```"
+    page = documentation_page({"kind": "markdown", "value": text})
+    assert page.lines == ["Tip", "", "Use names and tags.", "", "• Check the type", "", "async def café():", "    pass"]
+    assert page.spans[0] == [[0, 3, "heading"]]
+    assert [4, 9, "strong"] in page.spans[2]
+    assert [14, 18, "code"] in page.spans[2]
+    assert [10, 14, "function"] in page.spans[6]
+    assert documentation_page({"kind": "plaintext", "value": "**literal**"}).lines == ["**literal**"]
+
+
+def test_hover_keeps_one_page_for_each_language_server(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("name = 1\n")
+    editor = Editor(Document.open(path), enable_languages=True)
+    try:
+        wait_for(editor, lambda: all(server.capabilities is not None for server in editor.services.servers))
+        requests = {}
+        for server in editor.services.servers:
+            monkeypatch.setitem(server.capabilities, "hoverProvider", True)
+
+            def request(method, params, callback, *, on_error=None, server=server):
+                assert method == "textDocument/hover"
+                requests[server.name] = callback
+
+            monkeypatch.setattr(server, "request", request)
+        editor.execute("hover")
+        wait_for(editor, lambda: set(requests) == {"ty", "ruff"})
+        requests["ruff"]({"contents": {"kind": "markdown", "value": "**Ruff rule**"}})
+        assert editor.view(0, 4)["documentation"] is None
+        requests["ty"]({"contents": {"language": "python", "value": "name: int"}})
+        popup = editor.view(0, 4)["documentation"]
+        assert popup["count"] == 2
+        assert (popup["server"], popup["lines"]) == ("ty", ["name: int"])
+        editor.feed("<A-n>")
+        popup = editor.view(0, 4)["documentation"]
+        assert (popup["server"], popup["lines"], popup["spans"]) == ("ruff", ["Ruff rule"], [[[0, 9, "strong"]]])
+        editor.feed("<A-p>")
+        assert editor.view(0, 4)["documentation"]["server"] == "ty"
+    finally:
+        editor.close()
+
+
+def test_visual_code_actions_use_selection_and_rank_quick_fixes(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("éabc\n")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ("ruff",)}), enable_languages=True)
+    try:
+        server = editor.services.servers[0]
+        wait_for(editor, lambda: (server.capabilities or {}).get("codeActionProvider"))
+        expected_end = len("éab".encode()) if server.encoding == "utf-8" else len("éab")
+        diagnostics = [
+            {"message": message, "range": {"start": {"line": 0, "character": start},
+                                          "end": {"line": 0, "character": end}}}
+            for message, start, end in [("inside", 0, expected_end), ("outside", expected_end, expected_end + 1)]
+        ]
+        server.documents[editor.services.uri].diagnostics = diagnostics
+        requests = []
+
+        def request(method, params, callback, *, on_error=None):
+            assert method == "textDocument/codeAction"
+            requests.append((params, callback))
+
+        monkeypatch.setattr(server, "request", request)
+        for key in ("v", "l", "l", " ", "a"):
+            editor.feed(key)
+        wait_for(editor, lambda: requests)
+        params, receive = requests[0]
+        span = params["range"]
+        assert span["start"] == {"line": 0, "character": 0}
+        assert span["end"] == {"line": 0, "character": expected_end}
+        assert params["context"]["diagnostics"] == diagnostics[:1]
+        edit = {"changes": {path.as_uri(): [{"range": span, "newText": "new"}]}}
+        receive([
+            {"title": "Source", "kind": "source", "isPreferred": True, "edit": edit},
+            {"title": "Other quick fix", "kind": "quickfix", "isPreferred": True, "edit": edit},
+            {"title": "Fix a diagnostic", "kind": "quickfix", "diagnostics": [{"message": "Problem"}], "edit": edit},
+            {"title": "Disabled", "kind": "quickfix", "disabled": {"reason": "Unavailable"}, "edit": edit},
+        ])
+        popup = editor.view(0, 8)["picker"]
+        assert popup["labels"] == ["Fix a diagnostic", "Other quick fix", "Source"]
+        assert "+newc" in popup["preview"]
+        assert editor.document.text == "éabc"
+        editor.feed("<CR>")
+        assert editor.mode == "normal"
+        assert editor.document.text == "newc"
+    finally:
+        editor.close()
+
+
+def test_signature_help_discards_stale_replies_and_cycles_utf16_parameter_spans(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("call\n")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ("ty",)}), enable_languages=True)
+    try:
+        server = editor.services.servers[0]
+        wait_for(editor, lambda: (server.capabilities or {}).get("signatureHelpProvider"))
+        replies = []
+
+        def request(method, params, callback, *, on_error=None):
+            assert method == "textDocument/signatureHelp"
+            replies.append(callback)
+
+        monkeypatch.setattr(server, "request", request)
+        editor.feed("A")
+        wait_for(editor, lambda: len(replies) == 1)
+        editor.feed("(")
+        wait_for(editor, lambda: len(replies) == 2)
+        replies[0]({"signatures": [{"label": "obsolete"}]})
+        assert editor.view(0, 4)["documentation"] is None
+        replies[1]({"signatures": [
+            {"label": "(🌍, name: str)", "parameters": [{"label": [5, 14]}]},
+            {"label": "(value: int)", "parameters": [{"label": "value: int"}]},
+        ]})
+        popup = editor.view(0, 4)["documentation"]
+        assert popup["active"] == (4, 13)
+        editor.feed("<A-n>")
+        assert editor.view(0, 4)["documentation"]["lines"] == ["(value: int)"]
+        editor.feed("<A-p>")
+        assert editor.view(0, 4)["documentation"]["selected"] == 0
+        editor.feed("<Esc>")
+        assert editor.view(0, 4)["documentation"] is None
     finally:
         editor.close()
 

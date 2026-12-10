@@ -14,13 +14,13 @@ import regex
 from .block import Rectangle, cell_bounds, insertion_at, line_width, slice_cells
 from .config import Config
 from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_state
-from .input import Command, InputEngine
+from .input import VISUAL_LEADER_COMMANDS, Command, InputEngine
 from .languages import LANGUAGES, Highlighting, detect
 from .lsp import LanguageWorkspaces, apply_changes, document_offset, ruff_save_text
 from .project import (
     LANGUAGE_PICKERS,
+    LEADER_TITLES,
     PICKER_COMMANDS,
-    PICKER_TITLES,
     Picker,
     navigation_root,
 )
@@ -278,6 +278,7 @@ class Editor:
             self.services.activation += 1
             self.services.choices = []
             self.services.completion = None
+            self.services.documentation = None
         self._check_external(target)
         self._buffer = target
         self._alternate_buffer = current.number
@@ -349,6 +350,7 @@ class Editor:
         self.workspaces.poll()
         if self.services is not None:
             self.services.poll_completion()
+            self.services.poll_documentation()
 
     def _check_external(self, buffer):
         document = buffer.document
@@ -430,17 +432,23 @@ class Editor:
                 self.recorded_keys.append(key)
             self._prompt_key(key)
             return
-        services = self.services if typed and self.mode == "insert" else None
-        if services is not None and services.completion_key(key):
-            return
+        services = self.services if typed else None
+        before_mode = self.mode
+        if services is not None:
+            if services.documentation_key(key):
+                return
+            if before_mode == "insert" and services.completion_key(key):
+                return
         command = self.input.feed(key, self.mode, recording=bool(self.recording_register))
         if typed and self.recording_register and (command is None or command.name != "macro_stop"):
             self.recorded_keys.append(key)
         if command is None:
             return
         self._run(command)
-        if services is not None and command.name in {"insert_text", "backspace"}:
-            services.schedule_completion()
+        if services is not None and services is self.services:
+            services.update_signature_help(before_mode, command)
+            if before_mode == "insert" and command.name in {"insert_text", "backspace"}:
+                services.schedule_completion()
 
     def _run(self, command, *, remember=True):
         repeat = None
@@ -454,7 +462,7 @@ class Editor:
             "visual_char", "visual_line", "visual_block", "visual_edit", "visual_swap",
         }
         if (command.motion not in {"j", "k", "gg", "G", "next_line"}
-                and command.name != "picker" and not keeps_visual_column):
+                and command.name != "leader_command" and not keeps_visual_column):
             self.goal_column = None
         if self._should_cascade(command):
             self._cascade(command)
@@ -766,6 +774,11 @@ class Editor:
                 return
             elif command in PICKER_COMMANDS:
                 self._picker(Command("picker", text=command))
+            elif command == "hover":
+                if self.services is None:
+                    self.status = "No language server configured for this file"
+                else:
+                    self.services.schedule_documentation("hover")
             elif command == "jump-back":
                 self._jump_older(Command("jump_older"))
             elif command.split(maxsplit=1)[:1] == ["rename"]:
@@ -784,6 +797,9 @@ class Editor:
                 self.status = f"Unknown command: {command}"
         except (OSError, ValueError) as error:
             self._stop_playback(str(error))
+
+    def _leader_command(self, command):
+        self.execute(command.text)
 
     def _picker(self, command, *, query=""):
         if self.picker is not None:
@@ -2065,8 +2081,16 @@ class Editor:
             return None
         return {
             "key": self.input.leader,
-            "bindings": [(key, PICKER_TITLES[name]) for key, name in self.input.bindings.items()],
+            "bindings": [(key, LEADER_TITLES[name]) for key, name in self.input.bindings.items()
+                         if not self.mode.startswith("visual") or name in VISUAL_LEADER_COMMANDS],
         }
+
+    def _code_action_bounds(self):
+        if self.visual_anchor is not None:
+            start, end, _, _ = self._visual_bounds()
+            return start, end
+        row, column = self.document.coordinates(self.cursor)
+        return self.cursor, self._horizontal(row, column, 1, insert=True)
 
     def _view_diagnostics(self, issues, top, end):
         document = self.document
@@ -2121,6 +2145,7 @@ class Editor:
             "diagnostic_spans": diagnostic_spans,
             "diagnostic_message": diagnostic_message,
             "completion": self.services.completion_view() if self.services else None,
+            "documentation": self.services.documentation_view() if self.services else None,
             "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
             "leader": self._view_leader(),
             "picker": self.picker.view(height) if self.picker is not None else None,

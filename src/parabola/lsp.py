@@ -7,6 +7,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from difflib import unified_diff
 from itertools import islice
 from keyword import iskeyword
 from pathlib import Path
@@ -16,6 +17,7 @@ from time import monotonic, time_ns
 from urllib.parse import unquote, urlparse
 
 from .document import Document, character_column, disk_state, utf_units
+from .documentation import HelpPage, documentation_page, signature_page
 from .languages import LANGUAGES, resolve_server
 from .project import Result, navigation_root
 
@@ -31,6 +33,21 @@ SYMBOL_KINDS = (
     "type parameter",
 )
 DIAGNOSTIC_SEVERITIES = ("Error", "Warning", "Info", "Hint")
+DOCUMENTATION_REQUESTS = {
+    "hover": ("textDocument/hover", "hoverProvider"),
+    "signature": ("textDocument/signatureHelp", "signatureHelpProvider"),
+}
+CODE_ACTION_ORDER = {
+    "quickfix": 7, "refactor.extract": 6, "refactor.inline": 5, "refactor.rewrite": 4,
+    "refactor.move": 3, "refactor.surround": 2, "refactor": 1, "source": 1,
+}
+
+
+def code_action_priority(item):
+    kind = item.get("kind")
+    kind = kind.split(".") if isinstance(kind, str) else [""]
+    category = CODE_ACTION_ORDER.get(".".join(kind[:2]), CODE_ACTION_ORDER.get(kind[0], 0))
+    return category, bool(item.get("diagnostics")), bool(item.get("isPreferred"))
 
 
 def protocol_position(document, offset, encoding):
@@ -53,7 +70,7 @@ def file_uri_path(uri):
     return Path(unquote(target.path))
 
 
-def apply_changes(document, changes, cursor):
+def checked_changes(document, changes):
     changes = sorted(changes, key=lambda change: change[:2])
     previous = len(document.rope)
     for start, end, text in reversed(changes):
@@ -61,6 +78,11 @@ def apply_changes(document, changes, cursor):
             raise ValueError("Overlapping language server edits")
         text.encode()
         previous = start
+    return changes
+
+
+def apply_changes(document, changes, cursor):
+    changes = checked_changes(document, changes)
     document.begin(cursor)
     for start, end, text in reversed(changes):
         document.replace(start, end, text)
@@ -268,6 +290,12 @@ class LanguageServer:
                     "completion": {"completionItem": {"snippetSupport": False}},
                     "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
+                    "hover": {"contentFormat": ["markdown", "plaintext"]},
+                    "signatureHelp": {"signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": {"labelOffsetSupport": True},
+                        "activeParameterSupport": True,
+                    }},
                 },
             },
         }
@@ -430,6 +458,17 @@ class Completion:
     selected: int | None = None
 
 
+@dataclass
+class Documentation:
+    kind: str
+    context: tuple[Document, int, int, str]
+    deadline: float | None
+    pages: list[HelpPage] = field(default_factory=list)
+    selected: int = 0
+    preferred: int = 0
+    scroll: int = 0
+
+
 @dataclass(frozen=True)
 class Diagnostic:
     server: LanguageServer
@@ -533,6 +572,7 @@ class LanguageServices:
         self.missing = []
         self.choices = []
         self.completion = None
+        self.documentation = None
         self.revision = None
         self.sent_text = ""
         self.activation = 0
@@ -684,6 +724,247 @@ class LanguageServices:
             return None
         return {"selected": popup.selected, "labels": [choice.title for choice in popup.choices]}
 
+    def cursor_context(self):
+        editor = self.editor
+        return editor.document, editor.document.change_count, editor.cursor, editor.mode
+
+    def active_documentation(self):
+        popup = self.documentation
+        if (popup is not None and self.editor.services is self and self.editor.picker is None
+                and popup.context == self.cursor_context()):
+            return popup
+        return None
+
+    def schedule_documentation(self, kind, *, keep_pages=False):
+        delay = 0.12 if kind == "signature" else 0
+        previous = self.documentation
+        popup = Documentation(kind, self.cursor_context(), monotonic() + delay)
+        if keep_pages and previous is not None and previous.kind == kind:
+            popup.pages, popup.selected, popup.preferred = previous.pages, previous.selected, previous.preferred
+        self.documentation = popup
+
+    def update_signature_help(self, previous_mode, command):
+        editor = self.editor
+        popup = self.documentation
+        if editor.mode != "insert":
+            if popup is not None and popup.kind == "signature":
+                self.documentation = None
+            return
+        if not self.servers or editor.recording_register or editor.playback or editor.cursor_insert or editor.block_insert:
+            return
+        if previous_mode != "insert":
+            self.schedule_documentation("signature")
+            return
+        if popup is not None and popup.kind == "signature" and popup.context != self.cursor_context():
+            self.schedule_documentation("signature", keep_pages=command.text != ")")
+        elif command.name == "insert_text":
+            for server in self.servers:
+                provider = (server.capabilities or {}).get("signatureHelpProvider")
+                if isinstance(provider, dict) and command.text in (provider.get("triggerCharacters") or ()):
+                    self.schedule_documentation("signature")
+                    break
+
+    def documentation_key(self, key):
+        popup = self.active_documentation()
+        if popup is None:
+            return False
+        if key in {"<A-n>", "<A-p>"} and len(popup.pages) > 1:
+            step = 1 if key == "<A-n>" else -1
+            popup.selected = (popup.selected + step) % len(popup.pages)
+            popup.scroll = 0
+            return True
+        if popup.kind == "hover":
+            if key in {"<C-u>", "<C-d>"} and popup.pages:
+                step = -4 if key == "<C-u>" else 4
+                lines = popup.pages[popup.selected].lines
+                popup.scroll = min(max(0, popup.scroll + step), len(lines) - 1)
+                return True
+            self.documentation = None
+            return key == "<Esc>"
+        return False
+
+    def poll_documentation(self):
+        popup = self.active_documentation()
+        if popup is None or popup.deadline is None or monotonic() < popup.deadline:
+            return
+        method, capability = DOCUMENTATION_REQUESTS[popup.kind]
+        servers = [server for server in self.servers if (server.capabilities or {}).get(capability)]
+        if not servers:
+            if any(server.capabilities is None for server in self.servers):
+                popup.deadline = monotonic() + 0.05
+                return
+            self.documentation = None
+            if popup.kind == "hover":
+                self.report("No language server supports hover")
+            return
+        if popup.kind == "signature":
+            servers = servers[:1]
+        popup.deadline = None
+        document, _, cursor, _ = popup.context
+        replies = {}
+
+        def receive(server, response):
+            if self.active_documentation() is not popup:
+                return
+            replies[server] = response
+            if len(replies) != len(servers):
+                return
+            try:
+                self.show_documentation(popup, [(server.name, replies[server]) for server in servers])
+            except (ValueError, IndexError, KeyError, TypeError, AttributeError) as error:
+                self.documentation = None
+                if popup.kind == "hover":
+                    self.report(str(error))
+
+        for server in servers:
+            position = protocol_position(document, cursor, server.encoding)
+            try:
+                server.request(method, {"textDocument": {"uri": self.uri}, "position": position},
+                               lambda response, server=server: receive(server, response),
+                               on_error=lambda _, server=server: receive(server, None))
+            except OSError:
+                receive(server, None)
+
+    def show_documentation(self, popup, replies):
+        if popup.kind == "hover":
+            for name, reply in replies:
+                if reply:
+                    page = documentation_page(reply["contents"])
+                    if page.lines:
+                        page.server = name
+                        popup.pages.append(page)
+            if not popup.pages:
+                self.documentation = None
+                self.report("No hover documentation")
+            return
+        response = replies[0][1] or {}
+        pages = [signature_page(signature, response.get("activeParameter", 0), self.language)
+                 for signature in response.get("signatures", [])]
+        if not pages:
+            self.documentation = None
+            return
+        preferred = response.get("activeSignature", 0)
+        if type(preferred) is not int or not 0 <= preferred < len(pages):
+            preferred = 0
+        popup.selected = min(popup.selected, len(pages) - 1) if preferred == popup.preferred else preferred
+        popup.preferred = preferred
+        popup.pages = pages
+
+    def documentation_view(self):
+        popup = self.active_documentation()
+        if popup is None or not popup.pages:
+            return None
+        page = popup.pages[popup.selected]
+        return {
+            "kind": popup.kind, "lines": page.lines, "spans": page.spans,
+            "active": page.active, "scroll": popup.scroll, "server": page.server,
+            "selected": popup.selected, "count": len(popup.pages),
+        }
+
+    def request_code_actions(self, picker):
+        generation = picker.generation
+        context = self.cursor_context()
+        document, _, _, _ = context
+        start, end = self.editor._code_action_bounds()
+        diagnostic = picker.diagnostic
+        self.editor.workspaces.sync()
+        issues = self.current_diagnostics()
+        if diagnostic is not None and diagnostic not in issues:
+            picker.receive(generation, [], "Diagnostic changed; reopen the picker")
+            return True
+        servers = [diagnostic.server] if diagnostic is not None else self.servers
+        capable = [server for server in servers if (server.capabilities or {}).get("codeActionProvider")]
+        if not capable:
+            if any(server.capabilities is None for server in servers):
+                return False
+            picker.receive(generation, [], "No language server supports code actions")
+            return True
+        replies = {}
+
+        def receive(server, response):
+            if self.editor.picker is not picker or picker.generation != generation:
+                return
+            if self.cursor_context() != context:
+                picker.receive(generation, [], "Document changed; reopen the picker")
+                return
+            replies[server] = response
+            if len(replies) == len(capable):
+                items = self.code_action_results(document, context, {server: replies[server] for server in capable})
+                picker.receive(generation, items, "" if items else "No text edits available for this location")
+
+        for server in capable:
+            if diagnostic is not None:
+                action_range = diagnostic.item["range"]
+                diagnostics = [diagnostic.item]
+            else:
+                action_range = {"start": protocol_position(document, start, server.encoding),
+                                "end": protocol_position(document, end, server.encoding)}
+                diagnostics = [
+                    self.action_diagnostic(issue, server, document)
+                    for issue in issues if issue.start < max(start + 1, end) and start < max(issue.start + 1, issue.end)
+                ]
+            params = {"textDocument": {"uri": self.uri}, "range": action_range,
+                      "context": {"diagnostics": diagnostics, "triggerKind": 1}}
+            if diagnostic is not None:
+                params["context"]["only"] = ["quickfix"]
+            try:
+                server.request("textDocument/codeAction", params,
+                               lambda response, server=server: receive(server, response),
+                               on_error=lambda _, server=server: receive(server, None))
+            except OSError:
+                receive(server, None)
+        return True
+
+    @staticmethod
+    def action_diagnostic(issue, server, document):
+        if issue.server is server:
+            return issue.item
+        item = issue.item.copy()
+        item.pop("data", None)
+        item["range"] = {"start": protocol_position(document, issue.start, server.encoding),
+                         "end": protocol_position(document, issue.end, server.encoding)}
+        return item
+
+    def code_action_results(self, document, context, replies):
+        results = []
+        before = document.text
+        for server, response in replies.items():
+            for item in response or []:
+                if (not isinstance(item, dict) or item.get("disabled") or not item.get("edit")
+                        or not isinstance(item.get("title"), str)):
+                    continue
+                try:
+                    synced = server.documents.get(self.uri)
+                    edits = self.workspace_edits(item["edit"], version=synced.version if synced is not None else None)
+                    changes = checked_changes(document, self.edit_changes(edits, server.encoding))
+                except (ValueError, IndexError, KeyError, TypeError, AttributeError, OverflowError):
+                    continue
+                pieces = []
+                offset = 0
+                for start, end, replacement in changes:
+                    pieces.extend((before[offset:start], replacement))
+                    offset = end
+                pieces.append(before[offset:])
+                after = "".join(pieces)
+                if after == before:
+                    continue
+                preview = tuple(unified_diff(
+                    before.replace("\r\n", "\n").split("\n"), after.replace("\r\n", "\n").split("\n"),
+                    n=1, lineterm="",
+                ))[2:]
+
+                def apply(edits=edits, encoding=server.encoding):
+                    if self.editor.services is not self or self.cursor_context() != context:
+                        self.report("Document changed; reopen the picker")
+                    else:
+                        if self.editor.visual_anchor is not None:
+                            self.editor._visual_exit(None)
+                        self.apply_edits(edits, encoding)
+
+                results.append((code_action_priority(item), Result(item["title"], row=0, preview=preview, apply=apply)))
+        results.sort(key=lambda entry: entry[0], reverse=True)
+        return [item for _, item in results]
+
     def request_rename(self, picker):
         generation = picker.generation
 
@@ -814,7 +1095,7 @@ class LanguageServices:
             results.sort(key=lambda item: (item.path, item.row, item.column, item.title))
         return results
 
-    def command(self, command, *, diagnostic=None):
+    def command(self, command):
         self.editor.workspaces.poll()
         if self.editor.services is not self:
             return
@@ -844,11 +1125,6 @@ class LanguageServices:
             "fix": ("codeAction", "codeActionProvider"),
         }[command]
         servers = self.servers
-        if diagnostic is not None:
-            if diagnostic not in self.current_diagnostics():
-                self.report("Diagnostic changed; reopen the picker")
-                return
-            servers = [diagnostic.server]
         if self.language == "python" and command in {"format", "fix"}:
             servers = sorted(servers, key=lambda server: server.name != "ruff")
         server = next((item for item in servers if (item.capabilities or {}).get(capability)), None)
@@ -866,9 +1142,6 @@ class LanguageServices:
             params["position"] = position
         elif command == "format":
             params["options"] = {"tabSize": LANGUAGES[self.language].tab_width, "insertSpaces": True}
-        elif diagnostic is not None:
-            params["range"] = diagnostic.item["range"]
-            params["context"] = {"only": ["quickfix"], "diagnostics": [diagnostic.item]}
         else:
             row = position["line"]
             line = self.editor.document.line(row)
@@ -967,16 +1240,22 @@ class LanguageServices:
     def jump(self, uri, span, encoding, *, remember=False):
         self.editor._jump_location(file_uri_path(uri), span["start"], encoding, remember=remember)
 
-    def apply_workspace(self, workspace, encoding):
+    def workspace_edits(self, workspace, *, version=None):
         edits = workspace.get("changes", {})
         if set(edits) - {self.uri}:
             raise ValueError("This fix changes files outside the current document")
         edits = list(edits.get(self.uri, []))
         for change in workspace.get("documentChanges", []):
-            if change.get("textDocument", {}).get("uri") != self.uri:
+            target = change.get("textDocument", {})
+            if target.get("uri") != self.uri:
                 raise ValueError("This fix changes files outside the current document")
+            if version is not None and target.get("version") not in {None, version}:
+                raise ValueError("This fix is for an obsolete document version")
             edits.extend(change["edits"])
-        self.apply_edits(edits, encoding)
+        return edits
+
+    def apply_workspace(self, workspace, encoding):
+        self.apply_edits(self.workspace_edits(workspace), encoding)
 
     def edit_changes(self, edits, encoding, *, formatting=False):
         doc = self.editor.document
@@ -998,6 +1277,8 @@ class LanguageServices:
         if not start <= cursor <= end:
             raise ValueError("Completion does not cover the insertion point")
         self.editor._apply_insert_completion(changes, primary=(start - cursor, end - cursor, text))
+        if self.documentation is not None and self.documentation.kind == "signature":
+            self.schedule_documentation("signature", keep_pages=True)
 
     def apply_edits(self, edits, encoding, *, formatting=False):
         changes = self.edit_changes(edits, encoding, formatting=formatting)

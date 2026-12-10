@@ -4,6 +4,7 @@ use ropey::Rope;
 use tree_house::Syntax;
 use tree_house_bindings::InputEdit;
 
+mod markdown;
 mod python_highlight;
 
 #[pyclass(name = "Rope", module = "parabola._rope")]
@@ -112,5 +113,6 @@ impl Text {
 
 #[pymodule]
 fn _rope(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<Text>()
+    module.add_class::<Text>()?;
+    module.add_function(wrap_pyfunction!(markdown::markdown_blocks, module)?)
 }

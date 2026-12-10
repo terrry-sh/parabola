@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .input import DEFAULT_LEADER
-from .project import PICKER_COMMANDS
+from .project import LEADER_COMMANDS
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,7 @@ class Config:
     language_servers: dict[str, tuple[str, ...]] = field(default_factory=dict)
     server_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
     leader: str = DEFAULT_LEADER
-    picker_keys: dict[str, str] = field(default_factory=lambda: PICKER_COMMANDS.copy())
+    picker_keys: dict[str, str] = field(default_factory=lambda: LEADER_COMMANDS.copy())
     python_format_on_save: bool = False
     python_fix_on_save: bool = False
 
@@ -40,11 +40,10 @@ class Config:
         bindings = data.get("keybindings", {})
         if not isinstance(bindings, dict):
             raise TypeError("keybindings must be a TOML table")
-        keys = {name: bindings.get(name, key) for name, key in PICKER_COMMANDS.items()}
-        if "diagnostics" not in bindings and keys["diagnostics"] in (
-            key for name, key in keys.items() if name != "diagnostics"
-        ):
-            del keys["diagnostics"]
+        keys = {name: bindings.get(name, key) for name, key in LEADER_COMMANDS.items()}
+        for name in ("diagnostics", "hover", "code-actions"):
+            if name not in bindings and keys[name] in (key for other, key in keys.items() if other != name):
+                del keys[name]
         for name, key in {"editor.leader": leader, **keys}.items():
             if not isinstance(key, str) or len(key) != 1 or not key.isprintable():
                 raise ValueError(f"{name} must be one printable key")

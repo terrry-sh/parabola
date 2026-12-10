@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -17,17 +18,20 @@ from .document import character_column
 if TYPE_CHECKING:
     from .lsp import Diagnostic
 
-LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references", "rename", "diagnostics"}
+LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references", "rename", "diagnostics", "code-actions"}
 FILE_PICKERS = {"files", "project-search"}
 PICKER_COMMANDS = {
     "files": "f", "pick-buffer": "b", "project-search": "/",
     "symbols": "s", "workspace-symbols": "S", "references": "r", "diagnostics": "d",
+    "code-actions": "a",
 }
 PICKER_TITLES = {
     "files": "Files", "pick-buffer": "Buffers", "project-search": "Project search",
     "symbols": "Symbols", "workspace-symbols": "Workspace symbols", "references": "References",
-    "rename": "Rename", "diagnostics": "Diagnostics",
+    "rename": "Rename", "diagnostics": "Diagnostics", "code-actions": "Code actions",
 }
+LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k"}
+LEADER_TITLES = {**PICKER_TITLES, "hover": "Hover documentation"}
 MATCH_LIMIT = 2_000
 
 
@@ -118,6 +122,7 @@ class Result:
     encoding: str | None = None
     symbol: str | None = None
     diagnostic: "Diagnostic | None" = None
+    apply: Callable[[], None] | None = None
 
 
 def scan_project(root, hidden, overlays, query, use_regex, cancelled):
@@ -157,7 +162,7 @@ def scan_project(root, hidden, overlays, query, use_regex, cancelled):
 
 
 class Picker:
-    def __init__(self, kind, editor, query=""):
+    def __init__(self, kind, editor, query="", *, diagnostic=None):
         self.kind = kind
         self.editor = editor
         self.query = query
@@ -170,12 +175,14 @@ class Picker:
         self.deadline = None
         self.cancelled = None
         self.preview = None
+        self.preview_offset = 0
         self.labels = {}
         self.services = editor.services if kind in LANGUAGE_PICKERS else None
         self.generation = 0
         self.waiting = False
         self.confirm = None
         self.file_count = 0
+        self.diagnostic = diagnostic
         self.refresh()
 
     def close(self):
@@ -222,6 +229,7 @@ class Picker:
             self.results = [item for item in self.items if all(term in item.title.casefold() for term in terms)]
         self.selected = 0
         self.preview = None
+        self.preview_offset = 0
 
     def poll(self):
         if self.kind == "diagnostics":
@@ -241,9 +249,13 @@ class Picker:
                     self.receive(self.generation, [], "No language server configured for this file")
                 elif self.services is not self.editor.services:
                     self.receive(self.generation, [], "Buffer changed; reopen the picker")
-                elif not (self.services.request_rename(self) if self.kind == "rename"
-                          else self.services.request_locations(self)):
-                    self.deadline = monotonic() + 0.05
+                else:
+                    request = {
+                        "rename": self.services.request_rename,
+                        "code-actions": self.services.request_code_actions,
+                    }.get(self.kind, self.services.request_locations)
+                    if not request(self):
+                        self.deadline = monotonic() + 0.05
             return
         future = self.editor._picker_future
         if future is not None:
@@ -286,18 +298,26 @@ class Picker:
             direction = -1 if key in {"<Up>", "<C-p>"} else 1
             self.selected = (self.selected + direction) % max(1, len(self.results))
             self.preview = None
+            self.preview_offset = 0
+        elif key in {"<C-u>", "<C-d>"} and self.kind == "code-actions" and self.results:
+            step = -4 if key == "<C-u>" else 4
+            end = max(0, len(self.results[self.selected].preview) - 1)
+            self.preview_offset = min(max(0, self.preview_offset + step), end)
         elif key in {"<Esc>", "<CR>"} or (key == "<C-f>" and self.kind == "diagnostics"):
             if key != "<Esc>" and (not self.results or (self.kind == "rename" and self.confirm is None)):
                 return
             self.editor.picker = None
             self.close()
             if key == "<C-f>":
-                self.services.command("fix", diagnostic=self.results[self.selected].diagnostic)
+                self.editor.picker = Picker("code-actions", self.editor, diagnostic=self.results[self.selected].diagnostic)
             elif key == "<CR>":
+                item = self.results[self.selected]
                 if self.confirm is not None:
                     self.confirm()
+                elif item.apply is not None:
+                    item.apply()
                 else:
-                    self.editor._open_result(self.results[self.selected])
+                    self.editor._open_result(item)
         elif key == "<C-d>" and self.kind in FILE_PICKERS:
             self.hidden = not self.hidden
             self.refresh()
@@ -353,7 +373,7 @@ class Picker:
             "query": self.query,
             "labels": [self.reference_label(item) if self.kind == "references" else item.title for item in visible],
             "selected": self.selected - start,
-            "preview": list(preview),
+            "preview": list(preview[self.preview_offset:]),
             "preview_row": preview_row,
             "hint": self.error or ("Searching…" if pending else self.hint()),
         }
@@ -371,4 +391,6 @@ class Picker:
             hint += f"  Ctrl-D {'all files' if self.hidden else 'hide dotfiles'}"
         if self.kind == "diagnostics" and self.results:
             hint += "  Ctrl-F fixes"
+        if self.kind == "code-actions":
+            return f"{count} actions  ↑/↓ select  Ctrl-U/D scroll  Enter apply  Esc cancel"
         return hint

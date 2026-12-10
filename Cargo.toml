@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 path = "native/lib.rs"
 
 [dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
 pyo3 = { version = "0.30", features = ["abi3-py312"] }
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 tree-house = { version = "0.4.0", default-features = false }
