@@ -1,0 +1,48 @@
+"comment" = "comment_color"
+"keyword" = "keyword_color"
+"string" = "string_color"
+"constant" = { fg = "number_color", modifiers = ["bold"] }
+"constant.numeric" = "number_color"
+"constant.character.escape" = { fg = "string_color", modifiers = ["bold"] }
+"function" = { fg = "function_color", modifiers = ["bold"] }
+"function.builtin" = { fg = "keyword_color", modifiers = ["bold"] }
+"type" = { fg = "number_color", modifiers = ["bold"] }
+"decorator" = { fg = "keyword_color", modifiers = ["bold"] }
+"variable.parameter" = "function_color"
+"variable.other.member" = { modifiers = ["bold"] }
+"operator" = { modifiers = ["dim"] }
+"punctuation" = { modifiers = ["dim"] }
+"punctuation.special" = { fg = "keyword_color", modifiers = ["bold"] }
+"namespace" = { modifiers = ["dim"] }
+"annotation" = { fg = "number_color", modifiers = ["bold"] }
+"markup.heading" = { fg = "number_color", modifiers = ["bold"] }
+"markup.bold" = { modifiers = ["bold"] }
+"markup.italic" = { modifiers = ["italic"] }
+"markup.link" = { modifiers = ["underlined"] }
+"markup.strikethrough" = { modifiers = ["dim"] }
+"markup.raw" = "string_color"
+"markup.quote" = { modifiers = ["dim"] }
+
+"diagnostic" = { modifiers = ["underlined"] }
+"ui.virtual" = { modifiers = ["dim"] }
+"ui.selection" = { modifiers = ["reversed"] }
+"ui.cursor.secondary" = { modifiers = ["bold", "underlined"] }
+"ui.statusline" = { modifiers = ["reversed"] }
+"ui.menu" = { modifiers = ["reversed"] }
+"ui.menu.selected" = { modifiers = ["bold"] }
+"ui.menu.item" = { modifiers = ["dim"] }
+"ui.popup" = { modifiers = ["reversed"] }
+"ui.popup.info.active" = { modifiers = ["bold", "underlined"] }
+"ui.popup.info.title" = { modifiers = ["dim"] }
+"ui.picker.prompt" = { modifiers = ["bold"] }
+"ui.picker.selected" = { modifiers = ["reversed"] }
+"ui.picker.preview.label" = { modifiers = ["dim"] }
+"ui.picker.preview.current" = { modifiers = ["bold"] }
+"ui.picker.hint" = { modifiers = ["dim"] }
+
+[palette]
+comment_color = "cyan"
+keyword_color = "magenta"
+string_color = "green"
+number_color = "yellow"
+function_color = "cyan"

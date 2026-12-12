@@ -1,0 +1,30 @@
+inherits = "default"
+
+"ui.background" = { fg = "text", bg = "background" }
+"ui.virtual" = "muted"
+"ui.selection" = { bg = "selection" }
+"ui.cursor.secondary" = { fg = "background", bg = "accent", modifiers = ["bold"] }
+"ui.statusline" = { fg = "text", bg = "panel" }
+"ui.statusline.insert" = { fg = "background", bg = "string_color" }
+"ui.statusline.select" = { fg = "background", bg = "keyword_color" }
+"ui.command" = "accent"
+"ui.menu" = { bg = "panel" }
+"ui.menu.selected" = { bg = "selection", modifiers = ["bold"] }
+"ui.popup" = { bg = "panel" }
+"ui.picker.prompt" = { fg = "accent", modifiers = ["bold"] }
+"ui.picker.selected" = { bg = "selection" }
+"ui.picker.preview.label" = "muted"
+"ui.picker.hint" = "muted"
+
+[palette]
+background = "#202530"
+text = "#dce2ef"
+muted = "#9aa8bc"
+panel = "#343e50"
+selection = "#435679"
+accent = "#a1c7ff"
+comment_color = "#9aa8bc"
+keyword_color = "#d7b5ff"
+string_color = "#b4dc9e"
+number_color = "#ffc28e"
+function_color = "#a1c7ff"

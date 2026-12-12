@@ -24,6 +24,7 @@ from .project import (
     Picker,
     navigation_root,
 )
+from .theme import load_theme
 
 KEYWORD = regex.compile(r"\w")
 EMOJI = regex.compile(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]")
@@ -169,13 +170,14 @@ class Jump:
 
 class Editor:
     def __init__(self, document=None, config=None, *, enable_languages=False, root=None):
+        self.config = config if config is not None else Config()
+        self.theme = load_theme(self.config.theme, self.config.theme_directory)
         self._buffers: dict[int, Buffer] = {}
         self._next_buffer = 1
         self._buffer = self._add_buffer(document if document is not None else Document())
         self._alternate_buffer = None
         self._jumps: list[Jump] = []
         self._jump_index = 0
-        self.config = config if config is not None else Config()
         self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
         self.picker = None
         self._picker_future = None
@@ -757,6 +759,9 @@ class Editor:
 
     def execute(self, command):
         command = command.strip()
+        if not command:
+            return
+        name, *arguments = command.split(maxsplit=1)
         try:
             if command in {"q", "q!", "quit", "quit!"}:
                 self._quit(force=command.endswith("!"))
@@ -772,6 +777,10 @@ class Editor:
                     self._quit()
             elif self._buffer_command(command):
                 return
+            elif name in {"theme", "colorscheme"}:
+                if arguments:
+                    self.theme = load_theme(arguments[0], self.config.theme_directory)
+                self.status = f"Theme: {self.theme['name']}"
             elif command in PICKER_COMMANDS:
                 self._picker(Command("picker", text=command))
             elif command == "hover":
@@ -781,7 +790,7 @@ class Editor:
                     self.services.schedule_documentation("hover")
             elif command == "jump-back":
                 self._jump_older(Command("jump_older"))
-            elif command.split(maxsplit=1)[:1] == ["rename"]:
+            elif name == "rename":
                 parts = command.split()
                 if len(parts) != 2:
                     raise ValueError("Usage: :rename <new_name>")
@@ -793,7 +802,7 @@ class Editor:
                     self.status = "No language server configured for this file"
                 else:
                     self.services.command(command)
-            elif command:
+            else:
                 self.status = f"Unknown command: {command}"
         except (OSError, ValueError) as error:
             self._stop_playback(str(error))
@@ -2140,6 +2149,7 @@ class Editor:
             "closed": self.closed,
             "tab_width": self.tab_width,
             "language": self.language,
+            "theme": self.theme,
             "highlights": self.highlighting.visible(self.document, top, end) if self.highlighting else [],
             "diagnostics": len(issues),
             "diagnostic_spans": diagnostic_spans,

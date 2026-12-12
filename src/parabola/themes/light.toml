@@ -1,0 +1,14 @@
+inherits = "dark"
+
+[palette]
+background = "#f7f8fc"
+text = "#262d3a"
+muted = "#56647b"
+panel = "#dfe5f0"
+selection = "#c5d9f8"
+accent = "#245390"
+comment_color = "#56647b"
+keyword_color = "#6b368a"
+string_color = "#28623b"
+number_color = "#96480a"
+function_color = "#245390"

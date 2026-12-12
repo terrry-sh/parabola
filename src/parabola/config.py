@@ -7,6 +7,11 @@ from pathlib import Path
 
 from .input import DEFAULT_LEADER
 from .project import LEADER_COMMANDS
+from .theme import theme_name
+
+
+def config_directory():
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "parabola"
 
 
 @dataclass(frozen=True)
@@ -18,15 +23,17 @@ class Config:
     picker_keys: dict[str, str] = field(default_factory=lambda: LEADER_COMMANDS.copy())
     python_format_on_save: bool = False
     python_fix_on_save: bool = False
+    theme: str = "default"
+    theme_directory: Path = field(default_factory=lambda: config_directory() / "themes")
 
     @classmethod
     def load(cls, path=None):
         if path is None:
-            root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-            path = root / "parabola" / "config.toml"
+            path = config_directory() / "config.toml"
             if not path.exists():
                 return cls()
-        with Path(path).open("rb") as stream:
+        path = Path(path).expanduser().absolute()
+        with path.open("rb") as stream:
             data = tomllib.load(stream)
         options = data.get("editor", {})
         if not isinstance(options, dict):
@@ -54,7 +61,9 @@ class Config:
         fix_on_save = python.get("fix-on-save", False)
         if not isinstance(format_on_save, bool) or not isinstance(fix_on_save, bool):
             raise TypeError("Python format-on-save and fix-on-save must be true or false")
-        return cls(value, languages, commands, leader, keys, format_on_save, fix_on_save)
+        theme = theme_name(data.get("theme", "default"))
+        return cls(value, languages, commands, leader, keys, format_on_save, fix_on_save,
+                   theme=theme, theme_directory=path.parent / "themes")
 
     @staticmethod
     def _lists(data, table, key, *, allow_empty):

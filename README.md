@@ -70,6 +70,41 @@ hover = "k"
 code-actions = "a"
 ```
 
+## Themes
+
+Set `theme` at the top level of `config.toml`, before any TOML table:
+
+```toml
+theme = "dark"
+```
+
+Parabola ships `default` (the terminal's normal colors with ANSI syntax highlighting), `dark`, and `light`. Use `:theme <name>` or `:colorscheme <name>` to switch for the current session, and `:theme` to show the active theme.
+
+Put custom themes in the `themes/` directory next to `config.toml`. With `--config`, use the `themes/` directory next to that file. For example, save this as `themes/twilight.toml` and run `:theme twilight`:
+
+```toml
+inherits = "dark"
+
+"keyword" = { fg = "lavender", modifiers = ["bold"] }
+"comment" = "#a6b0c0"
+"ui.selection" = { bg = "#354766" }
+"ui.statusline.insert" = { fg = "default", bg = "#305044" }
+
+[palette]
+lavender = "#c4a7e7"
+```
+
+A style can be a foreground color or a table with `fg`, `bg`, and `modifiers`. Colors can be `#rrggbb`, ANSI names such as `cyan` and `light-blue`, `default` for the terminal's foreground or background, or names from `[palette]`. Modifiers are `bold`, `dim`, `italic`, `underlined`, `reversed`, and `blink`, where supported by the terminal. Hex colors use direct color when curses and the terminal support it and are approximated otherwise. Monochrome terminals use the default theme's emphasis.
+
+Themes inherit `default` unless they specify another parent. A child can replace individual styles or override palette entries used by inherited styles. Scopes are quoted TOML keys; lookup falls back from `function.method` to `function` if the more specific key is absent.
+
+| Area | Scopes |
+| --- | --- |
+| Syntax and Markdown | `comment`, `keyword`, `string`, `constant.numeric`, `function`, `type`, and the other syntax scopes in the [default theme](src/parabola/themes/default.toml) |
+| Editor | `ui.background`, `ui.text`, `ui.virtual`, `ui.selection` (or `ui.selection.primary`), `ui.cursor.secondary`, `diagnostic` |
+| Status and command lines | `ui.statusline` with optional `.normal`, `.insert`, or `.select` variants; `ui.command` with optional `.prompt` or `.status` variants |
+| Pickers, menus, and documentation | `ui.picker`, `ui.picker.prompt`, `ui.picker.selected`, `ui.picker.preview`, `ui.picker.preview.current`, `ui.picker.preview.label`, `ui.picker.hint`; `ui.menu`, `ui.menu.item`, `ui.menu.selected`; `ui.popup`, `ui.popup.info`, `ui.popup.info.title`, `ui.popup.info.active` |
+
 ## Language features
 
 Python, Rust, Markdown, YAML, TOML, and JSON have built-in Tree-sitter highlighting. Python uses bundled ty for type checking and code intelligence and Ruff for lint diagnostics, fixes, and formatting. The other built-in languages discover `rust-analyzer`, `marksman`, `yaml-language-server`, `taplo`, and `vscode-json-language-server` on `PATH`.
@@ -122,6 +157,8 @@ Rows and document columns are zero-based. View columns and highlight ranges coun
 `extra_cursors` lists visible marked positions in document coordinates, including the primary position when marked. `cursor_count` counts all marks, and `follow` indicates whether relative Normal-mode motions are mirrored.
 
 `buffer` is the current buffer number. `buffers` lists the open buffers as `{number, path, dirty}` entries; numbers stay stable until the buffer is closed. Buffer commands work through `parabola.key` just as they do in the TUI.
+
+`theme` contains the active `name` and a `styles` map of scope names to style tables with palette references resolved. [Highlight scope aliases](src/parabola/theme.py) map span names such as `number` to theme scopes such as `constant.numeric`. Attached TUIs use the server's active theme, including session changes made through `parabola.key`.
 
 ## Development
 

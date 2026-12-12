@@ -7,6 +7,8 @@ import termios
 from dataclasses import dataclass
 
 from .document import GRAPHEME, cell_width
+from .terminal_styles import TerminalStyles
+from .theme import HIGHLIGHT_SCOPES, load_theme
 
 SPECIAL = {
     curses.KEY_LEFT: "<Left>",
@@ -64,8 +66,10 @@ def add(screen, row, column, text, style=0):
         pass
 
 
-def draw_line(screen, row, text, left, width, style=0, *, tab_width=8, spans=(), colors=None,
+def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_width=8, spans=(),
               selection=None, block=None, carets=(), diagnostics=()):
+    if fill:
+        add(screen, row, 0, " " * width, styles.attr(*scopes))
     right = left + width
     eol = 0
     block_left, block_right = block if block is not None else (0, 0)
@@ -75,31 +79,34 @@ def draw_line(screen, row, text, left, width, style=0, *, tab_width=8, spans=(),
         if column >= right:
             return
         eol = column + cells
-        caret_style = curses.A_BOLD | curses.A_UNDERLINE if offset in carets else 0
-        if any(start <= offset < stop for start, stop in diagnostics):
-            caret_style |= curses.A_UNDERLINE
+        caret = "ui.cursor.secondary" if offset in carets else None
+        diagnostic = "diagnostic" if any(start <= offset < stop for start, stop in diagnostics) else None
+        name = next((name for start, end, name in spans if start <= offset < end), None)
+        highlight = HIGHLIGHT_SCOPES.get(name, name)
         if block is not None and text[offset] == "\t":
             for cell in range(max(column, left), min(eol, right)):
-                attr = curses.A_REVERSE if block_left <= cell < block_right else 0
-                add(screen, row, cell - left, " ", style | attr | caret_style)
+                selected = "ui.selection.primary" if block_left <= cell < block_right else None
+                add(screen, row, cell - left, " ", styles.attr(*scopes, highlight, diagnostic, selected, caret))
             continue
         if column >= left and eol <= right:
-            highlight = next((name for start, end, name in spans if start <= offset < end), None)
             selected = selection is not None and selection[0] <= offset < selection[1]
             selected = selected or (block is not None and column < block_right and eol > block_left)
-            attr = curses.A_REVERSE if selected else 0
-            add(screen, row, column - left, glyph, style | attr | caret_style | (colors or {}).get(highlight, 0))
-    if selection is not None and selection[0] <= len(text) < selection[1] and left <= eol < right:
-        add(screen, row, eol - left, " ", curses.A_REVERSE)
+            selected_scope = "ui.selection.primary" if selected else None
+            add(screen, row, column - left, glyph, styles.attr(*scopes, highlight, diagnostic, selected_scope, caret))
+    selected_eol = selection is not None and selection[0] <= len(text) < selection[1]
     if block is not None and block[1] is not None:
         start, stop = max(eol, left, block_left), min(right, block_right)
         if start < stop:
-            add(screen, row, start - left, " " * (stop - start), curses.A_REVERSE)
+            add(screen, row, start - left, " " * (stop - start), styles.attr(*scopes, "ui.selection.primary"))
+            selected_eol = selected_eol or start == eol
+    caret_eol = len(text) in carets
     if left <= eol < right:
-        if len(text) in carets:
-            add(screen, row, eol - left, " ", curses.A_BOLD | curses.A_UNDERLINE)
-        elif any(start <= len(text) < stop for start, stop in diagnostics):
-            add(screen, row, eol - left, " ", curses.A_UNDERLINE)
+        diagnostic_eol = any(start <= len(text) < stop for start, stop in diagnostics)
+        if selected_eol or caret_eol or diagnostic_eol:
+            selected = "ui.selection.primary" if selected_eol else None
+            caret = "ui.cursor.secondary" if caret_eol else None
+            diagnostic = "diagnostic" if diagnostic_eol else None
+            add(screen, row, eol - left, " ", styles.attr(*scopes, diagnostic, selected, caret))
 
 
 @dataclass
@@ -112,25 +119,25 @@ class Viewport:
         self.left = min(max(self.left, column - width + 1), column)
 
 
-def draw_picker(screen, picker, height, width):
+def draw_picker(screen, picker, height, width, styles):
     prompt = f"{picker['title']}: {picker['query']}"
     cells = sum(count for _, count, _, _ in screen_cells(prompt))
     left = max(0, cells - width + 1)
-    draw_line(screen, 0, prompt, left, width, curses.A_BOLD)
+    draw_line(screen, 0, prompt, left, width, styles, "ui.picker", "ui.picker.prompt")
     limit = max(1, height - 1)
     row = 1
     for index, label in enumerate(picker["labels"][:max(0, limit - row)]):
-        style = curses.A_REVERSE if index == picker["selected"] else 0
-        draw_line(screen, row, label, 0, width, style)
+        scope = "ui.picker.selected" if index == picker["selected"] else None
+        draw_line(screen, row, label, 0, width, styles, "ui.picker", scope, fill="bg" in styles.scope(scope))
         row += 1
     if picker["preview"] and row < limit:
-        draw_line(screen, row, "── Preview ──", 0, width, curses.A_DIM)
+        draw_line(screen, row, "── Preview ──", 0, width, styles, "ui.picker", "ui.picker.preview.label")
         row += 1
     for index, text in enumerate(picker["preview"][:max(0, limit - row)]):
-        style = curses.A_BOLD if index == picker["preview_row"] else 0
-        draw_line(screen, row + index, text, 0, width, style)
+        scope = "ui.picker.preview.current" if index == picker["preview_row"] else "ui.picker.preview"
+        draw_line(screen, row + index, text, 0, width, styles, "ui.picker", scope)
     if height > 1:
-        draw_line(screen, height - 1, picker["hint"], 0, width, curses.A_DIM)
+        draw_line(screen, height - 1, picker["hint"], 0, width, styles, "ui.picker", "ui.picker.hint")
     screen.move(0, min(cells, width - 1))
 
 
@@ -138,7 +145,7 @@ def key_label(key):
     return "Space" if key == " " else key
 
 
-def draw_completion(screen, popup, row, column, body, width):
+def draw_completion(screen, popup, row, column, body, width, styles):
     labels = popup["labels"]
     below = body - row - 1
     count = min(6, len(labels), max(row, below))
@@ -152,7 +159,8 @@ def draw_completion(screen, popup, row, column, body, width):
     side = "below" if count <= below else "above"
     y = row + 1 if side == "below" else row - count
     for index, label in enumerate(visible, start):
-        style = curses.A_REVERSE | (curses.A_BOLD if index == selected else curses.A_DIM)
+        scope = "ui.menu.selected" if index == selected else "ui.menu.item"
+        style = styles.attr("ui.menu", scope)
         add(screen, y, x, " " * menu_width, style)
         for cell, size, glyph, _ in screen_cells(label):
             if cell + size >= menu_width:
@@ -162,7 +170,7 @@ def draw_completion(screen, popup, row, column, body, width):
     return side
 
 
-def draw_documentation(screen, popup, row, column, body, width, completion_side, colors):
+def draw_documentation(screen, popup, row, column, body, width, completion_side, styles):
     above, below = row, body - row - 1
     signature = popup["kind"] == "signature"
     side = "above" if signature or above > below else "below"
@@ -194,20 +202,22 @@ def draw_documentation(screen, popup, row, column, body, width, completion_side,
                     right = cell
                 strong = popup["active"] and popup["active"][0] <= offset + char < popup["active"][1]
                 name = next((name for start, end, name in popup["spans"][index] if start <= char < end), None)
-                style = colors.get(name, 0) | (curses.A_BOLD | curses.A_UNDERLINE if strong else 0)
+                active = "ui.popup.info.active" if strong else None
+                style = styles.attr("ui.popup", "ui.popup.info", HIGHLIGHT_SCOPES.get(name, name), active)
                 cells.append((cell - right, glyph, style))
             rows.append(cells)
         offset += len(line) + 1
         if len(rows) >= room:
             break
     if title and room > 1:
-        rows.insert(0, [(index, char, curses.A_DIM) for index, char in enumerate(title[:menu_width])])
+        style = styles.attr("ui.popup", "ui.popup.info", "ui.popup.info.title")
+        rows.insert(0, [(index, char, style) for index, char in enumerate(title[:menu_width])])
     rows = rows[:room]
     top = row - len(rows) if side == "above" else row + 1
     for index, cells in enumerate(rows, top):
-        add(screen, index, left, " " * menu_width, curses.A_REVERSE)
+        add(screen, index, left, " " * menu_width, styles.attr("ui.popup", "ui.popup.info"))
         for cell, glyph, style in cells:
-            add(screen, index, left + cell, glyph, curses.A_REVERSE | style)
+            add(screen, index, left + cell, glyph, style)
 
 
 def read_key(screen, can_cycle):
@@ -242,31 +252,7 @@ def run(screen, editor):
     curses.def_prog_mode()
     screen.keypad(True)
     screen.timeout(50)
-    colors = {"operator": curses.A_DIM, "punctuation": curses.A_DIM, "namespace": curses.A_DIM}
-    if curses.has_colors():
-        try:
-            curses.use_default_colors()
-            for index, (style, color) in enumerate({
-                "comment": curses.COLOR_CYAN, "keyword": curses.COLOR_MAGENTA,
-                "string": curses.COLOR_GREEN, "number": curses.COLOR_YELLOW,
-            }.items(), 1):
-                curses.init_pair(index, color, -1)
-                colors[style] = curses.color_pair(index)
-        except curses.error:
-            pass
-    for style, base in {
-        "literal": "number", "escape": "string", "interpolation": "keyword",
-        "function": "comment", "type": "number", "decorator": "keyword",
-        "builtin": "keyword", "annotation": "number",
-    }.items():
-        colors[style] = colors.get(base, 0) | curses.A_BOLD
-    colors.update({"parameter": colors.get("comment", 0), "member": curses.A_BOLD, "method": colors["function"]})
-    colors.update({
-        "heading": colors["type"], "strong": curses.A_BOLD,
-        "emphasis": getattr(curses, "A_ITALIC", curses.A_UNDERLINE),
-        "link": curses.A_UNDERLINE, "strike": curses.A_DIM,
-        "code": colors.get("string", 0), "quote": curses.A_DIM,
-    })
+    theme = styles = None
     viewport = Viewport()
     viewports = {}
     buffer = None
@@ -292,25 +278,30 @@ def run(screen, editor):
         viewport.follow(row, cells, body, width)
         if viewport.top != old_top:
             state = editor.view(viewport.top, body)
+        if styles is None or theme != state.get("theme"):
+            theme = state.get("theme")
+            styles = TerminalStyles(theme if theme is not None else load_theme("default"))
+            screen.clear()
         selection = state.get("selection")
         diagnostic_spans = state.get("diagnostic_spans")
         carets = {}
         for caret_row, caret_column in state.get("extra_cursors", []):
             if (caret_row, caret_column) != (row, column):
                 carets.setdefault(caret_row, set()).add(caret_column)
+        screen.bkgdset(" ", styles.background)
         screen.erase()
         for index in range(body):
             if index < len(state["lines"]):
                 spans = state["highlights"][index] if state["highlights"] else ()
                 selected = selection["spans"][index] if selection is not None else None
                 blockwise = selection is not None and selection.get("blockwise", False)
-                draw_line(screen, index, state["lines"][index], viewport.left, width,
-                          tab_width=tab_width, spans=spans, colors=colors,
-                           selection=None if blockwise else selected, block=selected if blockwise else None,
-                           carets=carets.get(index + viewport.top, ()),
-                           diagnostics=diagnostic_spans[index] if diagnostic_spans else ())
+                draw_line(screen, index, state["lines"][index], viewport.left, width, styles,
+                          tab_width=tab_width, spans=spans,
+                          selection=None if blockwise else selected, block=selected if blockwise else None,
+                          carets=carets.get(index + viewport.top, ()),
+                          diagnostics=diagnostic_spans[index] if diagnostic_spans else ())
             else:
-                add(screen, index, 0, "~", curses.A_DIM)
+                add(screen, index, 0, "~", styles.attr("ui.virtual"))
         if height > 1:
             name = state["path"] or "[No Name]"
             modified = " [+]" if state["dirty"] else ""
@@ -324,8 +315,10 @@ def run(screen, editor):
             if any(item["dirty"] and item["number"] != buffer for item in buffers):
                 buffer_label += " [+ elsewhere]"
             mode = state["mode"].replace("-", " ").upper()
+            mode_scope = "select" if selection is not None else state["mode"]
+            status_scope = f"ui.statusline.{mode_scope}"
             draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
-                      0, width, curses.A_REVERSE)
+                      0, width, styles, status_scope, fill="bg" in styles.scope(status_scope))
         leader = state.get("leader")
         status = state["prompt"] or state["status"] or state.get("diagnostic_message", "")
         if leader is None:
@@ -334,24 +327,26 @@ def run(screen, editor):
             options = [f" {key_label(key)}  {title}" for key, title in leader["bindings"]]
             status = f"{key_label(leader['key'])} leader  Esc cancel"
         options = options[:max(0, body - 1)]
-        for row, option in enumerate(options, body - len(options)):
-            draw_line(screen, row, option.ljust(width), 0, width, curses.A_REVERSE)
-        draw_line(screen, height - 1, status, 0, width)
+        for option_row, option in enumerate(options, body - len(options)):
+            draw_line(screen, option_row, option, 0, width, styles, "ui.menu", fill=True)
+        command_scope = "ui.command.prompt" if state["prompt"] else "ui.command.status"
+        draw_line(screen, height - 1, status, 0, width, styles, command_scope)
         popup_row, popup_column = row - viewport.top, cells - viewport.left
         completion_side = None
         if state.get("completion") is not None:
-            completion_side = draw_completion(screen, state["completion"], popup_row, popup_column, body, width)
+            completion_side = draw_completion(screen, state["completion"], popup_row, popup_column, body, width, styles)
         documentation = state.get("documentation")
         if documentation is not None:
-            draw_documentation(screen, documentation, popup_row, popup_column, body, width, completion_side, colors)
+            draw_documentation(screen, documentation, popup_row, popup_column, body, width, completion_side, styles)
         if state["prompt"]:
             prompt_width = sum(count for _, count, _, _ in screen_cells(state["prompt"]))
             screen.move(height - 1, min(prompt_width, width - 1))
         else:
             screen.move(row - viewport.top, cells - viewport.left)
         if state.get("picker") is not None:
+            screen.bkgdset(" ", styles.picker_background)
             screen.erase()
-            draw_picker(screen, state["picker"], height, width)
+            draw_picker(screen, state["picker"], height, width, styles)
         screen.refresh()
         try:
             key = read_key(screen, documentation is not None and documentation["count"] > 1)

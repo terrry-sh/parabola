@@ -30,7 +30,11 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
     second = tmp_path / "second.txt"
     second.write_text("alternate buffer\n")
     config = tmp_path / "config.toml"
-    config.write_text("")
+    config.write_text('theme = "warm"\n')
+    themes = tmp_path / "themes"
+    themes.mkdir()
+    (themes / "warm.toml").write_text('"ui.text" = "#ff0000"\n')
+    (themes / "cool.toml").write_text('"ui.text" = "green"\n"ui.selection" = { bg = "red" }\n')
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
@@ -57,13 +61,21 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
 
         def screen_drawn():
             read_output()
-            return b"hello world" in output
+            return b"\x1b[38;5;196m" in output and b"hello world" in output
 
         def exited():
             read_output()
             return process.poll() is not None
 
         eventually(screen_drawn)
+        theme_switch = len(output)
+        os.write(master, b":colorscheme cool\r")
+
+        def theme_drawn():
+            read_output()
+            return b"\x1b[32m" in output[theme_switch:] and b"Theme: cool" in output[theme_switch:]
+
+        eventually(theme_drawn)
         os.write(master, b" ")
 
         def leader_drawn():
@@ -91,7 +103,7 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
 
         def block_drawn():
             read_output()
-            return b"BLOCK" in output
+            return b"BLOCK" in output and b"\x1b[41m" in output
 
         eventually(block_drawn)
         os.write(master, b"\x1b")
@@ -138,7 +150,7 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
     second = tmp_path / "second.txt"
     second.write_text("other file\n")
     config = tmp_path / "config.toml"
-    config.write_text("")
+    config.write_text('theme = "light"\n')
     socket_path = "parabola.sock"
     process = subprocess.Popen(
         [sys.executable, "-m", "parabola", "--config", str(config), "--listen", socket_path, str(path), str(second)],
@@ -155,7 +167,15 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
         client = eventually(connect)
         try:
             assert stat.S_IMODE(os.stat(socket_path).st_mode) == 0o600
-            assert client.view(0, 1)["lines"] == ["hello world"]
+            state = client.view(0, 1)
+            assert state["lines"] == ["hello world"]
+            assert state["theme"]["name"] == "light"
+            assert state["theme"]["styles"]["ui.background"]["bg"] == "#f7f8fc"
+            client.feed(":")
+            for key in "theme dark":
+                client.feed(key)
+            client.feed("<CR>")
+            assert client.view(0, 1)["theme"]["styles"]["ui.background"]["bg"] == "#202530"
             for key in ["v", "5", "l"]:
                 client.feed(key)
             assert client.view(0, 1)["selection"] == {
@@ -198,7 +218,9 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
             invalid.sendall(b"\xc1")
         client = eventually(connect)
         try:
-            assert client.view(0, 1)["dirty"]
+            state = client.view(0, 1)
+            assert state["dirty"]
+            assert state["theme"]["name"] == "dark"
             for key in [":", "w", "q", "<CR>"]:
                 client.feed(key)
             assert not client.closed
