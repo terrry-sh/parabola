@@ -21,12 +21,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="parabola", description="Edit files using Vim-style keys.")
     parser.add_argument("files", metavar="path", type=Path, nargs="*", help="project directory or UTF-8 files")
     parser.add_argument("--config", type=Path, help="override the TOML configuration path")
+    parser.add_argument("--changes", action="store_true", help="open the Git Changes view")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--listen", type=Path, metavar="SOCKET", help="run headless on a local Unix socket")
     mode.add_argument("--connect", type=Path, metavar="SOCKET", help="attach the TUI to a running instance")
     args = parser.parse_args(argv)
-    if args.connect is not None and (args.files or args.config is not None):
-        parser.error("--connect uses the server's file and configuration")
+    if args.connect is not None and (args.files or args.config is not None or args.changes):
+        parser.error("--connect uses the server's files, configuration, and startup view")
     if args.connect is None and not args.files:
         parser.error("a project directory or file is required")
     editor = None
@@ -41,11 +42,14 @@ def main(argv=None):
                 if others:
                     parser.error("a directory launch takes one path")
                 editor = Editor(config=config, enable_languages=True, root=first)
-                editor.execute("files")
+                if not args.changes:
+                    editor.execute("files")
             else:
                 editor = Editor(Document.open(first), config, enable_languages=True)
             for path in others:
                 editor.open_path(path, activate=False)
+            if args.changes:
+                editor.execute("changes")
         if args.listen is not None:
             previous = signal.signal(signal.SIGTERM, interrupt)
             try:

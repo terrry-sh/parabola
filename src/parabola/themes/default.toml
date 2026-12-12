@@ -24,6 +24,10 @@
 "markup.quote" = { modifiers = ["dim"] }
 
 "diagnostic" = { modifiers = ["underlined"] }
+"diff.insert" = "green"
+"diff.delete" = "red"
+"diff.replace" = "yellow"
+"diff.fold" = { modifiers = ["dim"] }
 "ui.virtual" = { modifiers = ["dim"] }
 "ui.selection" = { modifiers = ["reversed"] }
 "ui.cursor.secondary" = { modifiers = ["bold", "underlined"] }

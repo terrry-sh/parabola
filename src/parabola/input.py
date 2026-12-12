@@ -150,6 +150,8 @@ class InputEngine:
             return Command("restore_cursors")
         if prefix in {"[", "]"} and key == "C":
             return Command("jump_cursor", count, text=prefix)
+        if prefix in {"[", "]"} and key == "c":
+            return Command("jump_hunk", count, text=prefix)
         if prefix:
             motion = "gg" if key == "g" else ""
         else:

@@ -33,8 +33,8 @@ PICKER_TITLES = {
     "rename": "Rename", "diagnostics": "Diagnostics", "code-actions": "Code actions",
     "workspace-diagnostics": "Workspace diagnostics",
 }
-LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k"}
-LEADER_TITLES = {**PICKER_TITLES, "hover": "Hover documentation"}
+LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k", "changes": "g"}
+LEADER_TITLES = {**PICKER_TITLES, "hover": "Hover documentation", "changes": "Changes"}
 MATCH_LIMIT = 2_000
 
 
@@ -400,10 +400,16 @@ class Picker:
         pending = self.waiting or self.deadline is not None or (self.cancelled is not None
                    and not self.cancelled.is_set() and self.editor._picker_future is not None)
         visible = self.results[start:start + count]
+        labels = [self.reference_label(item) if self.kind == "references" else item.title for item in visible]
+        if self.kind == "files" and self.editor.git is not None:
+            for index, item in enumerate(visible):
+                badge = self.editor.git.entry(self.editor.git.name(item.path)).badge
+                if badge:
+                    labels[index] = f"[{badge}] {labels[index]}"
         return {
             "title": PICKER_TITLES[self.kind],
             "query": self.query,
-            "labels": [self.reference_label(item) if self.kind == "references" else item.title for item in visible],
+            "labels": labels,
             "selected": self.selected - start,
             "preview": list(preview[self.preview_offset:]),
             "preview_row": preview_row,

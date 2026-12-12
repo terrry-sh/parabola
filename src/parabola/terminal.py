@@ -20,6 +20,8 @@ SPECIAL = {
     curses.KEY_BACKSPACE: "<BS>",
     curses.KEY_DC: "<Del>",
     curses.KEY_ENTER: "<CR>",
+    curses.KEY_F3: "<F3>",
+    curses.KEY_F4: "<F4>",
     "\x1b": "<Esc>",
     "\x08": "<BS>",
     "\x7f": "<BS>",
@@ -67,9 +69,9 @@ def add(screen, row, column, text, style=0):
 
 
 def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_width=8, spans=(),
-              selection=None, block=None, carets=(), diagnostics=()):
+              selection=None, block=None, carets=(), diagnostics=(), origin=0):
     if fill:
-        add(screen, row, 0, " " * width, styles.attr(*scopes))
+        add(screen, row, origin, " " * width, styles.attr(*scopes))
     right = left + width
     eol = 0
     block_left, block_right = block if block is not None else (0, 0)
@@ -86,18 +88,19 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
         if block is not None and text[offset] == "\t":
             for cell in range(max(column, left), min(eol, right)):
                 selected = "ui.selection.primary" if block_left <= cell < block_right else None
-                add(screen, row, cell - left, " ", styles.attr(*scopes, highlight, diagnostic, selected, caret))
+                add(screen, row, origin + cell - left, " ", styles.attr(*scopes, highlight, diagnostic, selected, caret))
             continue
         if column >= left and eol <= right:
             selected = selection is not None and selection[0] <= offset < selection[1]
             selected = selected or (block is not None and column < block_right and eol > block_left)
             selected_scope = "ui.selection.primary" if selected else None
-            add(screen, row, column - left, glyph, styles.attr(*scopes, highlight, diagnostic, selected_scope, caret))
+            add(screen, row, origin + column - left, glyph,
+                styles.attr(*scopes, highlight, diagnostic, selected_scope, caret))
     selected_eol = selection is not None and selection[0] <= len(text) < selection[1]
     if block is not None and block[1] is not None:
         start, stop = max(eol, left, block_left), min(right, block_right)
         if start < stop:
-            add(screen, row, start - left, " " * (stop - start), styles.attr(*scopes, "ui.selection.primary"))
+            add(screen, row, origin + start - left, " " * (stop - start), styles.attr(*scopes, "ui.selection.primary"))
             selected_eol = selected_eol or start == eol
     caret_eol = len(text) in carets
     if left <= eol < right:
@@ -106,7 +109,7 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
             selected = "ui.selection.primary" if selected_eol else None
             caret = "ui.cursor.secondary" if caret_eol else None
             diagnostic = "diagnostic" if diagnostic_eol else None
-            add(screen, row, eol - left, " ", styles.attr(*scopes, diagnostic, selected, caret))
+            add(screen, row, origin + eol - left, " ", styles.attr(*scopes, diagnostic, selected, caret))
 
 
 @dataclass
@@ -117,6 +120,75 @@ class Viewport:
     def follow(self, row, column, height, width):
         self.top = min(max(self.top, row - height + 1), row)
         self.left = min(max(self.left, column - width + 1), column)
+
+
+DIFF_MARKS = {"insert": "+", "replace": "~", "delete": "−", "fold": "·"}
+
+
+def draw_document(screen, state, viewport, body, width, styles):
+    row, column = state["cursor"]
+    selection = state.get("selection")
+    diagnostics = state.get("diagnostic_spans")
+    marks = state.get("git_marks", [])
+    gutter = int(bool(marks and width > 1))
+    carets = {}
+    for caret_row, caret_column in state.get("extra_cursors", []):
+        if (caret_row, caret_column) != (row, column):
+            carets.setdefault(caret_row, set()).add(caret_column)
+    for index in range(body):
+        if index >= len(state["lines"]):
+            add(screen, index, gutter, "~", styles.attr("ui.virtual"))
+            continue
+        if gutter and marks[index]:
+            kind = marks[index]
+            add(screen, index, 0, DIFF_MARKS[kind], styles.attr(f"diff.{kind}"))
+        spans = state["highlights"][index] if state["highlights"] else ()
+        selected = selection["spans"][index] if selection is not None else None
+        blockwise = selection is not None and selection.get("blockwise", False)
+        draw_line(screen, index, state["lines"][index], viewport.left, width - gutter, styles,
+                  tab_width=state["tab_width"], spans=spans,
+                  selection=None if blockwise else selected, block=selected if blockwise else None,
+                  carets=carets.get(index + viewport.top, ()),
+                  diagnostics=diagnostics[index] if diagnostics else (), origin=gutter)
+
+
+def changes_layout(width, active):
+    sidebar = min(34, max(1, width // 3)) if width >= (62 if active else 5) else 0
+    pane = sidebar + 1 if sidebar else 0
+    return sidebar, pane, int(width - pane > 1)
+
+
+def draw_changes(screen, changes, viewport, body, width, tab_width, column, styles):
+    active = changes["focus"] == "editor"
+    sidebar, pane, gutter = changes_layout(width, active)
+    origin = pane + gutter
+    if sidebar:
+        title = "Staged · HEAD → index" if changes["staged"] else "Changes · HEAD"
+        draw_line(screen, 0, title, 0, sidebar, styles, "ui.picker.prompt")
+        for index in range(body):
+            add(screen, index, sidebar, "│", styles.attr("ui.virtual"))
+        for index, label in enumerate(changes["labels"][:body - 1]):
+            scope = "ui.picker.selected" if index == changes["selected"] else None
+            draw_line(screen, index + 1, label, 0, sidebar, styles, "ui.picker", scope,
+                      fill=scope is not None)
+    for index, item in enumerate(changes["rows"]):
+        kind, text = item["kind"], item["text"]
+        scope = f"diff.{kind}" if kind in DIFF_MARKS else None
+        if scope is not None and gutter:
+            add(screen, index, pane, DIFF_MARKS[kind], styles.attr(scope))
+        left = viewport.left if active and kind != "fold" else 0
+        carets = item.get("carets", ())
+        if index == changes["cursor_row"]:
+            carets = [caret for caret in carets if caret != column]
+        draw_line(screen, index, text, left, width - origin, styles, scope,
+                  tab_width=tab_width, spans=item.get("highlights", ()), selection=item.get("selection"),
+                  block=item.get("block"), carets=carets, diagnostics=item.get("diagnostics", ()), origin=origin)
+        if item.get("no_newline"):
+            end = sum(size for _, size, _, _ in screen_cells(text, tab_width))
+            if left <= end + 1 < left + width - origin:
+                add(screen, index, origin + end + 1 - left, "⏎", styles.attr("ui.virtual"))
+    if not changes["rows"]:
+        draw_line(screen, 0, changes["note"], 0, width - origin, styles, "ui.virtual", origin=origin)
 
 
 def draw_picker(screen, picker, height, width, styles):
@@ -254,54 +326,60 @@ def run(screen, editor):
     screen.timeout(50)
     theme = styles = None
     viewport = Viewport()
+    diff_viewport = Viewport()
     viewports = {}
+    diff_viewports = {}
     buffer = None
     while not editor.closed:
         editor.poll()
         height, width = screen.getmaxyx()
         body = min(500, max(1, height - 2))
-        state = editor.view(viewport.top, body)
+        state = editor.view(viewport.top, body, diff_viewport.top)
         number = state.get("buffer")
         if number != buffer:
             viewport = viewports.setdefault(number, Viewport())
+            diff_viewport = diff_viewports.setdefault(number, Viewport())
             live = {item["number"] for item in state["buffers"]}
             viewports = {key: view for key, view in viewports.items() if key in live}
+            diff_viewports = {key: view for key, view in diff_viewports.items() if key in live}
             buffer = number
-            state = editor.view(viewport.top, body)
+            state = editor.view(viewport.top, body, diff_viewport.top)
         row, column = state["cursor"]
-        relative_row = row - viewport.top
-        cursor_line = (state["lines"][relative_row] if 0 <= relative_row < len(state["lines"])
-                       else editor.view(row, 1)["lines"][0])
         tab_width = state["tab_width"]
-        cells = sum(cell_count for _, cell_count, _, _ in screen_cells(cursor_line[:column], tab_width))
-        old_top = viewport.top
-        viewport.follow(row, cells, body, width)
-        if viewport.top != old_top:
-            state = editor.view(viewport.top, body)
+        changes = state.get("changes")
+        if changes is None:
+            relative_row = row - viewport.top
+            cursor_line = (state["lines"][relative_row] if 0 <= relative_row < len(state["lines"])
+                           else editor.view(row, 1)["lines"][0])
+            cells = sum(size for _, size, _, _ in screen_cells(cursor_line[:column], tab_width))
+            old_top = viewport.top
+            gutter = int(bool(state.get("git_marks") and width > 1))
+            viewport.follow(row, cells, body, width - gutter)
+            if viewport.top != old_top:
+                state = editor.view(viewport.top, body)
+            popup_row, popup_column = row - viewport.top, gutter + cells - viewport.left
+        elif changes["focus"] == "editor":
+            popup_row = changes["cursor_row"]
+            cursor_line = changes["rows"][popup_row]["text"]
+            cells = sum(size for _, size, _, _ in screen_cells(cursor_line[:column], tab_width))
+            _, pane, gutter = changes_layout(width, True)
+            origin = pane + gutter
+            diff_viewport.follow(changes["top"] + popup_row, cells, body, width - origin)
+            diff_viewport.top = changes["top"]
+            popup_column = origin + cells - diff_viewport.left
+        else:
+            popup_row, popup_column = min(body - 1, (changes["selected"] or 0) + 1), 0
         if styles is None or theme != state.get("theme"):
             theme = state.get("theme")
             styles = TerminalStyles(theme if theme is not None else load_theme("default"))
             screen.clear()
         selection = state.get("selection")
-        diagnostic_spans = state.get("diagnostic_spans")
-        carets = {}
-        for caret_row, caret_column in state.get("extra_cursors", []):
-            if (caret_row, caret_column) != (row, column):
-                carets.setdefault(caret_row, set()).add(caret_column)
         screen.bkgdset(" ", styles.background)
         screen.erase()
-        for index in range(body):
-            if index < len(state["lines"]):
-                spans = state["highlights"][index] if state["highlights"] else ()
-                selected = selection["spans"][index] if selection is not None else None
-                blockwise = selection is not None and selection.get("blockwise", False)
-                draw_line(screen, index, state["lines"][index], viewport.left, width, styles,
-                          tab_width=tab_width, spans=spans,
-                          selection=None if blockwise else selected, block=selected if blockwise else None,
-                          carets=carets.get(index + viewport.top, ()),
-                          diagnostics=diagnostic_spans[index] if diagnostic_spans else ())
-            else:
-                add(screen, index, 0, "~", styles.attr("ui.virtual"))
+        if changes is None:
+            draw_document(screen, state, viewport, body, width, styles)
+        else:
+            draw_changes(screen, changes, diff_viewport, body, width, tab_width, column, styles)
         if height > 1:
             name = state["path"] or "[No Name]"
             modified = " [+]" if state["dirty"] else ""
@@ -315,12 +393,31 @@ def run(screen, editor):
             if any(item["dirty"] and item["number"] != buffer for item in buffers):
                 buffer_label += " [+ elsewhere]"
             mode = state["mode"].replace("-", " ").upper()
+            if changes is not None:
+                if changes["focus"] == "list":
+                    mode = "STAGED" if changes["staged"] else "CHANGES"
+                    name = changes["path"]
+                    modified = ""
+                    diagnostics = ""
+                else:
+                    mode += " · DIFF"
+                    name = changes["path"] or name
             mode_scope = "select" if selection is not None else state["mode"]
             status_scope = f"ui.statusline.{mode_scope}"
-            draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}  {row + 1}:{column + 1}{diagnostics}",
+            location = "" if changes is not None and changes["focus"] == "list" else f"  {row + 1}:{column + 1}"
+            draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}{location}{diagnostics}",
                       0, width, styles, status_scope, fill="bg" in styles.scope(status_scope))
         leader = state.get("leader")
         status = state["prompt"] or state["status"] or state.get("diagnostic_message", "")
+        showing_editor = changes is None or changes["focus"] == "editor"
+        if not status and changes is not None:
+            if showing_editor:
+                note = changes["note"]
+                hint = "F3 files  F4 staged  [c / ]c hunks"
+                status = f"{note}  ·  {hint}" if note and note != "No text changes" else hint
+            else:
+                action = "Tab working" if changes["staged"] else "Enter edit  Tab staged"
+                status = f"j/k files  {action}  Ctrl-U/D scroll  Esc close"
         if leader is None:
             options = [f"{index}. {choice}" for index, choice in enumerate(state["choices"], 1)]
         else:
@@ -331,18 +428,17 @@ def run(screen, editor):
             draw_line(screen, option_row, option, 0, width, styles, "ui.menu", fill=True)
         command_scope = "ui.command.prompt" if state["prompt"] else "ui.command.status"
         draw_line(screen, height - 1, status, 0, width, styles, command_scope)
-        popup_row, popup_column = row - viewport.top, cells - viewport.left
         completion_side = None
-        if state.get("completion") is not None:
+        if showing_editor and state.get("completion") is not None:
             completion_side = draw_completion(screen, state["completion"], popup_row, popup_column, body, width, styles)
-        documentation = state.get("documentation")
+        documentation = state.get("documentation") if showing_editor else None
         if documentation is not None:
             draw_documentation(screen, documentation, popup_row, popup_column, body, width, completion_side, styles)
         if state["prompt"]:
             prompt_width = sum(count for _, count, _, _ in screen_cells(state["prompt"]))
             screen.move(height - 1, min(prompt_width, width - 1))
         else:
-            screen.move(row - viewport.top, cells - viewport.left)
+            screen.move(popup_row, popup_column)
         if state.get("picker") is not None:
             screen.bkgdset(" ", styles.picker_background)
             screen.erase()

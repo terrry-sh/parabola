@@ -7,11 +7,13 @@ from dataclasses import dataclass, field, replace
 from itertools import groupby
 from pathlib import Path
 from shlex import split
+from stat import S_ISREG
 from time import monotonic
 
 import regex
 
 from .block import Rectangle, cell_bounds, insertion_at, line_width, slice_cells
+from .changes import Changes, Diff, Repository, display_path
 from .config import Config
 from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_state
 from .input import VISUAL_LEADER_COMMANDS, Command, InputEngine
@@ -22,6 +24,7 @@ from .project import (
     LEADER_TITLES,
     PICKER_COMMANDS,
     Picker,
+    git_root,
     navigation_root,
 )
 from .theme import load_theme
@@ -179,6 +182,9 @@ class Editor:
         self._jumps: list[Jump] = []
         self._jump_index = 0
         self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
+        repository_root = git_root(self.root)
+        self.git = Repository(repository_root) if repository_root is not None else None
+        self.changes = None
         self.picker = None
         self._picker_future = None
         self._picker_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parabola-picker")
@@ -339,6 +345,8 @@ class Editor:
         if self.picker is not None:
             self.picker.close()
         self._picker_worker.shutdown(wait=False, cancel_futures=True)
+        if self.git is not None:
+            self.git.close()
         self.workspaces.close()
 
     def poll(self):
@@ -349,6 +357,13 @@ class Editor:
                 self._check_external(buffer)
         if self.picker is not None:
             self.picker.poll()
+        if self.git is not None and (self.changes is not None or self.git.name(self._buffer.path_key) is not None
+                                     or (self.picker is not None and self.picker.kind == "files")):
+            self._poll_git()
+        if self.changes is not None and self.changes.opening and self.picker is None and not self.prompt:
+            self.changes.select(self.git.listing(False))
+            if self.changes.opening:
+                self._edit_change()
         self.workspaces.poll()
         if self.services is not None:
             self.services.poll_completion()
@@ -433,6 +448,8 @@ class Editor:
             if typed and self.recording_register:
                 self.recorded_keys.append(key)
             self._prompt_key(key)
+            return
+        if self.changes is not None and self._changes_key(key):
             return
         services = self.services if typed else None
         before_mode = self.mode
@@ -556,6 +573,24 @@ class Editor:
             else:
                 index = bisect_right(positions, self.cursor) + command.count - 1
             self.cursor = positions[index % len(positions)]
+
+    def _jump_hunk(self, command):
+        diff = self._buffer_diff() if self.git is not None else None
+        hunks = diff.hunks(self.document.line_count) if diff is not None else []
+        if not hunks:
+            self.status = "No changes in this file" if diff is not None else "No diff available"
+            return
+        row = self.document.coordinates(self.cursor)[0]
+        if command.text == "[":
+            index = bisect_left(hunks, row) - command.count
+        else:
+            index = bisect_right(hunks, row) + command.count - 1
+        if not 0 <= index < len(hunks):
+            self.status = "No earlier hunk" if command.text == "[" else "No later hunk"
+            return
+        self._record_jump(self._buffer, self.cursor, precise=True)
+        self.cursor = self.document.line_start(hunks[index])
+        self.goal_column = None
 
     def _release_caret(self, caret):
         self.document.release(caret.position)
@@ -783,6 +818,8 @@ class Editor:
                 self.status = f"Theme: {self.theme['name']}"
             elif command in PICKER_COMMANDS:
                 self._picker(Command("picker", text=command))
+            elif command == "changes":
+                self._open_changes()
             elif command == "hover":
                 if self.services is None:
                     self.status = "No language server configured for this file"
@@ -814,6 +851,118 @@ class Editor:
         if self.picker is not None:
             self.picker.close()
         self.picker = Picker(command.text, self, query)
+
+    def _poll_git(self):
+        dirty = {name for buffer in self._buffers.values() if buffer.document.dirty
+                 if (name := self.git.name(buffer.path_key)) is not None}
+        self.git.poll(dirty)
+
+    def _open_changes(self):
+        if self.git is None:
+            self.status = "No Git checkout for this project"
+            return
+        if self.mode == "insert":
+            self._run(Command("finish_insert"))
+        if self.visual_anchor is not None:
+            self._visual_exit(None)
+        if self.picker is not None:
+            self.picker.close()
+            self.picker = None
+        if self.changes is None:
+            self.changes = Changes(self.git.name(self._buffer.path_key))
+            self.git.refresh()
+        else:
+            self._focus_changes_list()
+        self._poll_git()
+
+    def _focus_changes_list(self):
+        changes = self.changes
+        name = self.git.name(self._buffer.path_key)
+        if changes.focus == "editor" and name in self.git.listing(False):
+            changes.path = name
+        changes.focus = "list"
+        changes.offset = 0
+        changes.opening = False
+        self.input.reset()
+
+    def _changes_key(self, key):
+        changes = self.changes
+        if changes.focus == "editor":
+            if self.mode != "normal" or self.input.operator or self.input.prefix or self.input.count:
+                return False
+            if key not in {"<F3>", "<F4>"}:
+                return False
+            self._focus_changes_list()
+            if key == "<F3>":
+                return True
+        paths = self.git.listing(changes.staged)
+        if key in {"<Esc>", "q"}:
+            self.changes = None
+        elif key in {"<F4>", "<Tab>"}:
+            changes.staged = not changes.staged
+            changes.offset = 0
+            changes.opening = False
+            changes.select(self.git.listing(changes.staged))
+        elif key in {"j", "k", "<Down>", "<Up>", "<C-n>", "<C-p>"}:
+            changes.select(paths, -1 if key in {"k", "<Up>", "<C-p>"} else 1)
+        elif key in {"<C-u>", "<C-d>"}:
+            changes.offset = max(0, changes.offset + (-8 if key == "<C-u>" else 8))
+        elif key in {"<CR>", "<F3>"}:
+            changes.select(paths)
+            self._edit_change()
+        elif key == ":":
+            self._prompt(Command("prompt", text=key))
+        return True
+
+    def _change_diff(self, name, *, staged=False, active=False):
+        document = None
+        if name is not None and not staged:
+            path = self.git.root / name
+            document = next((buffer.document for buffer in self._buffers.values() if buffer.path_key == path), None)
+        return self.git.comparison(name, staged=staged, document=document, keep_buffer=active)
+
+    def _buffer_diff(self):
+        name = self.git.name(self._buffer.path_key)
+        active = self.changes is not None and self.changes.focus == "editor"
+        if active or self.git.entry(name).badge:
+            return self._change_diff(name, active=active)
+        return None
+
+    def _edit_change(self):
+        changes = self.changes
+        if changes.staged:
+            self.status = "Staged diff is read-only"
+            return
+        if changes.path is None:
+            return
+        diff = self._change_diff(changes.path)
+        changes.opening = diff is None
+        if diff is None:
+            return
+        if not diff.editable:
+            self.status = diff.note or "No working file to edit"
+            return
+        path = self.git.root / changes.path
+        try:
+            if path.resolve() != path:
+                raise ValueError("The working path is no longer a regular file")
+            if path.exists() and not S_ISREG(path.lstat().st_mode):
+                raise ValueError("The working path is no longer a regular file")
+            source, origin = self._buffer, self.cursor
+            buffer = self.open_path(path, must_exist=True)
+            if self.visual_anchor is not None:
+                self._visual_exit(None)
+            if changes.path not in changes.visited:
+                hunks = diff.hunks(self.document.line_count)
+                if hunks:
+                    self.cursor = self.document.line_start(hunks[0])
+                    self.goal_column = None
+                changes.visited.add(changes.path)
+            if buffer is not source or self.cursor != origin:
+                self._record_jump(source, origin, precise=True)
+            changes.focus = "editor"
+        except (OSError, ValueError, RuntimeError) as error:
+            self.status = str(error)
 
     def _validate_rename_file(self, target):
         current = next((buffer for buffer in self._buffers.values() if buffer.path_key == target.path), None)
@@ -960,8 +1109,10 @@ class Editor:
         text = self._text_for_save(buffer, buffer.path_key)
         document.save(insert_final_newline=self.config.insert_final_newline, force=force, text=text)
         self._apply_saved_text(buffer, text)
+        if self.git is not None:
+            self.git.refresh()
         buffer.external_notice = ""
-        self.status = f"{document.path} written"
+        self._written(buffer)
         services = self.workspaces.documents.get(buffer.number)
         if services is not None:
             services.save()
@@ -1068,8 +1219,14 @@ class Editor:
         self.document.save(insert_final_newline=self.config.insert_final_newline, path=path, text=text)
         self._apply_saved_text(self._buffer, text)
         self._buffer.path_key = key
-        self.status = f"{path} written"
+        if self.git is not None:
+            self.git.refresh()
+        self._written(self._buffer)
         self._setup_language()
+
+    def _written(self, buffer):
+        name = self.git.name(buffer.path_key) if self.changes is not None else None
+        self.status = f"{name or buffer.document.path} written"
 
     def _prompt(self, command):
         self.prompt, self.prompt_text = command.text, ""
@@ -2118,17 +2275,78 @@ class Editor:
         )
         return spans, current.message if current is not None else ""
 
-    def view(self, top, height):
+    def _decorate_change_rows(self, rows, issues):
+        editable = (item for item in rows if "line" in item)
+        for _, group in groupby(enumerate(editable), key=lambda pair: pair[1]["line"] - pair[0]):
+            items = [item for _, item in group]
+            start, end = items[0]["line"], items[-1]["line"] + 1
+            selection = self._view_selection(start, end)
+            highlights = self.highlighting.visible(self.document, start, end) if self.highlighting else None
+            diagnostics, _ = self._view_diagnostics(issues, start, end)
+            carets = {}
+            for row, column in self._view_cursors(start, end):
+                carets.setdefault(row, []).append(column)
+            for index, item in enumerate(items):
+                row = item["line"]
+                item["text"] = self.document.line(row)
+                item["highlights"] = highlights[index] if highlights is not None else []
+                item["diagnostics"] = diagnostics[index]
+                item["carets"] = carets.get(row, [])
+                if selection is not None:
+                    key = "block" if selection["blockwise"] else "selection"
+                    item[key] = selection["spans"][index]
+
+    def _view_changes(self, height, top, row, issues):
+        changes = self.changes
+        active = changes.focus == "editor"
+        paths = self.git.listing(changes.staged)
+        name = self.git.name(self._buffer.path_key) if active else changes.path
+        if active and name in paths:
+            changes.path = name
+        if self.git.status is not None:
+            changes.select(paths)
+        name = name if active else changes.path
+        labels, selected = changes.labels(self.git, paths, max(1, height - 1))
+        diff = self._change_diff(name, staged=changes.staged, active=active)
+        if diff is None:
+            if name or self.git.status is None:
+                placeholder = "Loading diff…"
+            else:
+                placeholder = "Nothing staged" if changes.staged else "No changes"
+            diff = Diff([], [], False, self.git.error or placeholder)
+        anchor = self.document.coordinates(self.visual_anchor)[0] if active and self.visual_anchor is not None else None
+        preview = diff.view(
+            height, top if active else changes.offset, line_count=self.document.line_count if active else None,
+            cursor=row if active else None, anchor=anchor,
+        )
+        if active:
+            self._decorate_change_rows(preview["rows"], issues)
+        elif diff.hunks():
+            changes.offset = preview["top"]
+        note = diff.note or ("No text changes" if not diff.hunks() else "")
+        return {
+            **preview,
+            "focus": changes.focus,
+            "staged": changes.staged,
+            "path": display_path(name) if name else "",
+            "labels": labels,
+            "selected": selected if paths and (not active or name in paths) else None,
+            "note": note,
+        }
+
+    def view(self, top, height, changes_top=0):
         end = min(top + height, self.document.line_count)
         row, column = self.document.coordinates(self.cursor)
         issues = self.services.current_diagnostics() if self.services else []
         diagnostic_spans, diagnostic_message = self._view_diagnostics(issues, top, end)
+        changes = self._view_changes(height, changes_top, row, issues) if self.changes is not None else None
+        diff = self._buffer_diff() if changes is None and self.git is not None and self.picker is None else None
         return {
             "buffer": self._buffer.number,
             "buffers": [
                 {
                     "number": buffer.number,
-                    "path": str(buffer.document.path) if buffer.document.path is not None else "",
+                    "path": display_path(buffer.document.path) if buffer.document.path is not None else "",
                     "dirty": buffer.document.dirty,
                 }
                 for buffer in self._buffers.values()
@@ -2143,8 +2361,8 @@ class Editor:
             "mode": self.mode,
             "recording": self.recording_register,
             "dirty": self.document.dirty,
-            "path": str(self.document.path) if self.document.path is not None else "",
-            "status": self.status or self._buffer.external_notice,
+            "path": display_path(self.document.path) if self.document.path is not None else "",
+            "status": display_path(self.status or self._buffer.external_notice),
             "prompt": self.prompt + self.prompt_text if self.prompt else "",
             "closed": self.closed,
             "tab_width": self.tab_width,
@@ -2159,6 +2377,8 @@ class Editor:
             "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
             "leader": self._view_leader(),
             "picker": self.picker.view(height) if self.picker is not None else None,
+            "changes": changes,
+            "git_marks": diff.marks(top, end, self.document.line_count) if diff is not None and diff.hunks() else [],
         }
 
     def _view_cursors(self, top, end):

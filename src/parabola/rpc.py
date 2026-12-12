@@ -23,9 +23,10 @@ def dispatch(editor, request):
     result, error = None, None
     if method == "parabola.info" and arguments == []:
         result = {"version": 1}
-    elif (method == "parabola.view" and isinstance(arguments, list) and len(arguments) == 2
+    elif (method == "parabola.view" and isinstance(arguments, list) and len(arguments) in {2, 3}
           and all(type(argument) is int for argument in arguments)
-          and arguments[0] >= 0 and 1 <= arguments[1] <= 500):
+          and arguments[0] >= 0 and 1 <= arguments[1] <= 500
+          and (len(arguments) == 2 or arguments[2] >= 0)):
         result = editor.view(*arguments)
     elif (method == "parabola.key" and isinstance(arguments, list) and len(arguments) == 1
           and isinstance(arguments[0], str) and 0 < len(arguments[0]) <= 32):
@@ -118,7 +119,9 @@ class RemoteEditor:
     def poll(self):
         pass
 
-    def view(self, top, height):
+    def view(self, top, height, changes_top=0):
+        if changes_top:
+            return self.call("parabola.view", top, height, changes_top)
         return self.call("parabola.view", top, height)
 
     def feed(self, key):

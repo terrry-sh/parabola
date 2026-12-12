@@ -27,6 +27,7 @@ Press Space in Normal mode to show the leader menu, then press a listed key to r
 | `Space D` | `:workspace-diagnostics` | Browse problems in the active language workspace |
 | `Space k` | `:hover` | Show type information and documentation under the cursor |
 | `Space a` | `:code-actions` | Preview and apply code actions at the cursor or for a Visual selection |
+| `Space g` | `:changes` | Review and edit Git changes |
 
 Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview, and press Enter to open or Escape to cancel. Project discovery honors nested `.gitignore` rules. Ctrl-D toggles dotfiles; Ctrl-R toggles regex search in the project search picker. Search defaults to literal text and uses unsaved in-project buffers in place of their disk contents. No `rg`, `fd`, or `fzf` installation is required.
 
@@ -68,7 +69,17 @@ diagnostics = "d"
 workspace-diagnostics = "D"
 hover = "k"
 code-actions = "a"
+changes = "g"
 ```
+
+## Git Changes
+
+Run `:changes` or `Space g` in a Git checkout. To open there directly, run `parabola --changes .`. Parabola uses the `git` executable on `PATH` for repository status and baselines. The normal file picker still opens on a directory launch without `--changes`.
+
+- Use `j`/`k` or the arrow keys to browse the changed files and preview their diffs. Ctrl-U/Ctrl-D scroll the preview. `S` means staged, `W` means unstaged, `?` means untracked, `!` means unmerged, and `*` means unsaved. The normal file picker shows these same badges.
+- Press Enter to edit at the first hunk. The diff compares `HEAD` with your live buffer and updates as you type. The deleted lines and collapsed context are display rows; Vim motions and edits operate on the file itself, revealing context as needed. `⏎` marks a changed line without a final newline. Save with `:w`. Press F3 to return to the sidebar or Escape from the sidebar to close Changes.
+- Use Tab in the sidebar or F4 in Changes to switch to the read-only staged diff against `HEAD`. Stage and commit with your usual Git tool.
+- Use `[c` and `]c` to jump between hunks in the editable diff or in the normal editor. The normal editor marks additions, replacements, and deletions in the gutter.
 
 ## Themes
 
@@ -104,6 +115,7 @@ Themes inherit `default` unless they specify another parent. A child can replace
 | Editor | `ui.background`, `ui.text`, `ui.virtual`, `ui.selection` (or `ui.selection.primary`), `ui.cursor.secondary`, `diagnostic` |
 | Status and command lines | `ui.statusline` with optional `.normal`, `.insert`, or `.select` variants; `ui.command` with optional `.prompt` or `.status` variants |
 | Pickers, menus, and documentation | `ui.picker`, `ui.picker.prompt`, `ui.picker.selected`, `ui.picker.preview`, `ui.picker.preview.current`, `ui.picker.preview.label`, `ui.picker.hint`; `ui.menu`, `ui.menu.item`, `ui.menu.selected`; `ui.popup`, `ui.popup.info`, `ui.popup.info.title`, `ui.popup.info.active` |
+| Git changes | `diff.insert`, `diff.replace`, `diff.delete`, `diff.fold` |
 
 ## Language features
 
@@ -149,7 +161,7 @@ The headless instance accepts one UI connection at a time. Disconnecting leaves 
 | Method | Arguments | Result |
 | --- | --- | --- |
 | `parabola.info` | `[]` | `{"version": 1}` |
-| `parabola.view` | `[top, height]` | Document lines and render state for the requested viewport |
+| `parabola.view` | `[top, height]` or `[top, height, changes_top]` | Document lines and render state for the requested viewport |
 | `parabola.key` | `[key]` | `{"closed": boolean}` after handling a key such as `w`, `<Esc>`, or `<CR>` |
 
 Rows and document columns are zero-based. View columns and highlight ranges count Unicode code points. If highlight ranges overlap, the first matching range takes precedence. When Visual mode is active, `parabola.view` also returns `selection`: an anchor, a `linewise` flag, and per-visible-row half-open spans (or `null` for an unselected row). For characterwise and linewise selections a span may include a position past the text to indicate a selected line ending. When `blockwise` is `true`, the spans are in display cells instead, and a `null` end means through that row's end of line. Clients pull view state to display changes.
@@ -157,6 +169,8 @@ Rows and document columns are zero-based. View columns and highlight ranges coun
 `extra_cursors` lists visible marked positions in document coordinates, including the primary position when marked. `cursor_count` counts all marks, and `follow` indicates whether relative Normal-mode motions are mirrored.
 
 `buffer` is the current buffer number. `buffers` lists the open buffers as `{number, path, dirty}` entries; numbers stay stable until the buffer is closed. Buffer commands work through `parabola.key` just as they do in the TUI.
+
+When Changes is open, `changes` includes sidebar `labels`, `selected`, `focus`, `staged`, and the diff `rows`. Diff rows use display coordinates: `top` is the first returned display row and `cursor_row` is relative to it. Editable rows have a zero-based document `line`; deleted and folded rows have none. `changes_top` scrolls the editable projection without changing the document viewport. In the normal editor, `git_marks` holds gutter markers for visible document rows when a comparison is available.
 
 `theme` contains the active `name` and a `styles` map of scope names to style tables with palette references resolved. [Highlight scope aliases](src/parabola/theme.py) map span names such as `number` to theme scopes such as `constant.numeric`. Attached TUIs use the server's active theme, including session changes made through `parabola.key`.
 
