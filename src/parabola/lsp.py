@@ -12,14 +12,14 @@ from itertools import islice
 from keyword import iskeyword
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, time_ns
 from urllib.parse import unquote, urlparse
 
 from .document import Document, character_column, disk_state, utf_units
 from .documentation import HelpPage, documentation_page, signature_page
 from .languages import LANGUAGES, resolve_server
-from .project import Result, navigation_root
+from .project import Result, navigation_root, python_file_snapshot
 
 LOCATION_REQUESTS = {
     "symbols": ("textDocument/documentSymbol", "documentSymbolProvider", "No symbols in this file"),
@@ -255,7 +255,7 @@ def ruff_save_text(document, path, root, config):
 class SyncedDocument:
     text: str
     version: int
-    diagnostics: list = field(default_factory=list)
+    diagnostics: list | None = None
 
 
 class LanguageServer:
@@ -277,6 +277,7 @@ class LanguageServer:
         self.encoding = "utf-16"
         self.documents = {}
         self.pending_saves = set()
+        self.workspace_files = None
         self.version = 0
         Thread(target=self._read, daemon=True).start()
         initialize = {
@@ -299,6 +300,8 @@ class LanguageServer:
                 },
             },
         }
+        if name == "ty":
+            initialize["initializationOptions"] = {"diagnosticMode": "workspace"}
         try:
             self.request("initialize", initialize, self._initialize)
         except OSError:
@@ -334,6 +337,11 @@ class LanguageServer:
         self.next_id += 1
         self.send(id=identifier, method=method, params=params)
         self.callbacks[identifier] = callback, on_error
+        return identifier
+
+    def cancel_request(self, identifier):
+        if self.callbacks.pop(identifier, None) is not None:
+            self.notify("$/cancelRequest", {"id": identifier})
 
     def notify(self, method, params):
         self.send(method=method, params=params)
@@ -366,7 +374,11 @@ class LanguageServer:
                     else:
                         self.send(id=identifier, error={"code": -32601, "message": "Method not supported"})
             else:
-                callback, on_error = self.callbacks.pop(message.get("id"), (None, None))
+                identifier = message.get("id")
+                handlers = self.callbacks.pop(identifier, None)
+                if identifier is not None and handlers is None:
+                    continue
+                callback, on_error = handlers or (None, None)
                 if "error" in message:
                     error = f"{self.name}: {message['error']['message']}"
                     (on_error or report)(error)
@@ -403,7 +415,7 @@ class LanguageServer:
 
     def diagnostics(self, uri):
         document = self.documents.get(uri)
-        return document.diagnostics if document is not None else []
+        return (document.diagnostics or []) if document is not None else []
 
     def save(self, uri):
         if uri not in self.documents:
@@ -479,8 +491,179 @@ class Diagnostic:
 
     @property
     def message(self):
-        severity = DIAGNOSTIC_SEVERITIES[self.severity - 1]
-        return f"{severity} ({self.server.name}): {' '.join(self.item['message'].split())}"
+        return diagnostic_message(self.server, self.item)
+
+
+def diagnostic_message(server, item):
+    severity = item.get("severity", 1)
+    if type(severity) is not int or not 1 <= severity <= 4:
+        severity = 1
+    return f"{DIAGNOSTIC_SEVERITIES[severity - 1]} ({server.name}): {' '.join(item['message'].split())}"
+
+
+def workspace_diagnostic_result(root, path, server, item):
+    position = item["range"]["start"]
+    row, column = position["line"], position["character"]
+    if type(row) is not int or type(column) is not int or row < 0 or column < 0:
+        raise ValueError("Invalid diagnostic position")
+    title = f"{path.relative_to(root)}:{row + 1}  {diagnostic_message(server, item)}"
+    return Result(title, path, row=row, column=column, encoding=server.encoding)
+
+
+class WorkspaceDiagnostics:
+    def __init__(self, services):
+        self.services = services
+        self.root = (services.servers[0].root if services.servers
+                     else workspace_root(services.buffer.path_key, services.language, services.editor.root))
+        self.started = False
+        self.requests = {}
+        self.reports = {}
+        self.errors = []
+        self.closed = False
+        self.cancelled = Event()
+        self.inventory = None
+        self.ty_provider = None
+
+    def poll(self):
+        if not self.started and not any(server.capabilities is None for server in self.services.servers):
+            self.started = True
+            self.services.editor.workspaces.sync()
+            for server in self.services.servers:
+                provider = (server.capabilities or {}).get("diagnosticProvider")
+                if isinstance(provider, dict) and provider.get("workspaceDiagnostics"):
+                    identifier = provider.get("identifier")
+                    if server.name == "ty":
+                        self.ty_provider = server, identifier
+                        self.inventory = self.services.editor._picker_worker.submit(
+                            python_file_snapshot, self.root, self.cancelled,
+                        )
+                    else:
+                        self.request(server, identifier)
+        if self.inventory is not None and self.inventory.done():
+            future, self.inventory = self.inventory, None
+            server, identifier = self.ty_provider
+            if server not in self.services.servers:
+                return
+            try:
+                self.refresh_files(server, future.result())
+            except OSError as error:
+                self.errors.append(str(error))
+            self.request(server, identifier)
+
+    @staticmethod
+    def refresh_files(server, current):
+        previous = server.workspace_files
+        # The server may have cached a file during another language operation,
+        # even before this picker's first workspace check.
+        changes = [{"uri": uri, "type": 2 if previous is None or uri in previous else 1}
+                   for uri, version in current.items() if previous is None or previous.get(uri) != version]
+        if previous is not None:
+            changes.extend({"uri": uri, "type": 3} for uri in previous.keys() - current.keys())
+        if changes:
+            server.notify("workspace/didChangeWatchedFiles", {"changes": changes})
+        server.workspace_files = current
+
+    def request(self, server, identifier):
+        snapshot = server.documents.copy()
+
+        def receive(response):
+            self.requests.pop(server, None)
+            if not self.closed:
+                self.reports[server] = self.parse_reports(server, response, snapshot)
+
+        def failed(error):
+            self.requests.pop(server, None)
+            if not self.closed:
+                self.errors.append(error)
+
+        params = {"previousResultIds": []}
+        if identifier is not None:
+            params["identifier"] = identifier
+        try:
+            self.requests[server] = server.request("workspace/diagnostic", params, receive, on_error=failed)
+        except OSError as error:
+            failed(str(error))
+
+    def parse_reports(self, server, response, snapshot):
+        reports = {}
+        if not isinstance(response, dict):
+            return reports
+        for report in response.get("items") or ():
+            try:
+                if report.get("kind") != "full":
+                    continue
+                path = file_uri_path(report["uri"]).resolve()
+                if not path.is_relative_to(self.root):
+                    continue
+                uri = path.as_uri()
+                synced = snapshot.get(uri)
+                version = synced.version if synced is not None else None
+                if report.get("version") != version:
+                    continue
+                items = []
+                for item in report["items"]:
+                    try:
+                        items.append(workspace_diagnostic_result(self.root, path, server, item))
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        continue
+                reports[uri] = synced, items
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                continue
+        return reports
+
+    def results(self):
+        items = []
+        covered = set()
+        servers = self.services.servers
+        documents = {service.uri: service for service in self.services.editor.workspaces.documents.values()}
+        for server in servers:
+            for uri, (synced, results) in self.reports.get(server, {}).items():
+                if server.documents.get(uri) is not synced:
+                    continue
+                if synced is not None and synced.diagnostics is not None:
+                    continue
+                service = documents.get(uri)
+                if service is not None:
+                    document = service.buffer.document
+                    if (synced is None and document.dirty) or service.revision != (document, document.change_count):
+                        continue
+                covered.add((server, uri))
+                items.extend(results)
+        for document in documents.values():
+            path = document.buffer.path_key
+            if not path.is_relative_to(self.root):
+                continue
+            for issue in document.current_diagnostics():
+                if issue.server in servers and (issue.server, document.uri) not in covered:
+                    row, column = document.buffer.document.coordinates(issue.start)
+                    title = f"{path.relative_to(self.root)}:{row + 1}  {issue.message}"
+                    items.append(Result(title, path, row=row, column=column, encoding="utf-32"))
+        return sorted(items, key=lambda item: (item.path, item.row, item.column, item.title))
+
+    def hint(self):
+        if self.inventory is not None:
+            return "Scanning workspace files"
+        if self.requests:
+            return "Waiting for workspace reports"
+        if not self.started:
+            return "Starting language servers"
+        if self.errors:
+            return self.errors[0]
+        if not self.reports:
+            return "Open buffers only; no server supports workspace diagnostics"
+        return ""
+
+    def close(self):
+        self.closed = True
+        self.cancelled.set()
+        if self.inventory is not None:
+            self.inventory.cancel()
+        for server, identifier in self.requests.items():
+            try:
+                server.cancel_request(identifier)
+            except OSError:
+                pass
+        self.requests.clear()
 
 
 class LanguageWorkspaces:
@@ -600,6 +783,9 @@ class LanguageServices:
     @property
     def diagnostics(self):
         return [(server, item) for server in self.servers for item in server.diagnostics(self.uri)]
+
+    def workspace_diagnostics(self):
+        return WorkspaceDiagnostics(self)
 
     def current_diagnostics(self):
         document = self.buffer.document

@@ -69,4 +69,11 @@ Use Parabola's own methods and events over MessagePack-RPC on a local Unix-domai
 
 **Done when:** With bundled ty, a Python project can navigate between symbols and usages, revisit jumps in both directions, and review and apply a rename covering both unsaved and unopened files.
 
+## 7. Review Python diagnostics across the workspace
+
+- Add a workspace diagnostics picker that combines project-wide reports from ty with live diagnostics from open buffers. Preview and jump to errors in unopened files without opening them merely to inspect the result.
+- Bound results to the active language workspace, keep unsaved buffers authoritative, and cancel pending checks when the picker closes.
+
+**Done when:** From one Python file, you can find an error in an unopened workspace file, preview it, jump there, and return with the jump list.
+
 GUI work, broad Vim parity, large-file performance, and a dedicated references panel are later work.

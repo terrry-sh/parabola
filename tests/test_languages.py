@@ -144,6 +144,92 @@ def wait_for(editor, check):
     pytest.fail(f"Language server action timed out: {editor.status}; {editor.services.missing}")
 
 
+def test_workspace_diagnostics_cover_unopened_and_unsaved_files(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "pyproject.toml").write_text('[project]\nname = "example"\nversion = "0.1.0"\n')
+    source, hidden, unopened = (root / name for name in ("source.py", "hidden.py", "unopened.py"))
+    source.write_text("import os\n")
+    hidden.write_text("value: int = 1\n")
+    unopened.write_text('"🌍"; value: int = "bad"\n')
+    (tmp_path / "outside.py").write_text('value: int = "bad"\n')
+    editor = Editor(Document.open(source), root=tmp_path, enable_languages=True)
+    try:
+        editor.open_path(hidden)
+        for key in ("c", "c", *'value: int = "unsaved"', "<Esc>"):
+            editor.feed(key)
+        editor.execute("b#")
+        for key in (" ", "D"):
+            editor.feed(key)
+        wait_for(editor, lambda: {item.path for item in editor.picker.results} >= {source, hidden, unopened})
+        labels = [item.title for item in editor.picker.results]
+        assert any(label.startswith("source.py:1") and "(ruff)" in label for label in labels)
+        assert any(label.startswith("hidden.py:1") and "(ty)" in label and "unsaved" in label for label in labels)
+        assert not any("outside.py" in label for label in labels)
+        for key in "unopened.py":
+            editor.feed(key)
+        assert len(editor.view(0, 24)["buffers"]) == 2
+        assert editor.document.path == source
+        assert editor.view(0, 24)["picker"]["preview"] == ['"🌍"; value: int = "bad"']
+        editor.feed("<CR>")
+        assert editor.document.path == unopened
+        assert editor.document.coordinates(editor.cursor) == (0, 18)
+        editor.feed("<C-o>")
+        assert editor.document.path == source
+        assert hidden.read_text() == "value: int = 1\n"
+    finally:
+        editor.close()
+
+
+def test_closing_workspace_diagnostics_cancels_a_pending_request(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("value = 1\n")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ("ty",)}), enable_languages=True)
+    try:
+        server = editor.services.servers[0]
+        wait_for(editor, lambda: server.capabilities)
+        sent = []
+        notify = server.notify
+
+        def capture(method, params):
+            if method == "$/cancelRequest":
+                sent.append(params["id"])
+            notify(method, params)
+
+        monkeypatch.setattr(server, "notify", capture)
+        editor.execute("workspace-diagnostics")
+        wait_for(editor, lambda: editor.picker.workspace.requests)
+        identifier = editor.picker.workspace.requests[server]
+        editor.feed("<Esc>")
+        assert sent == [identifier]
+        assert identifier not in server.callbacks
+        server.inbox.put({"id": identifier, "error": {"message": "cancelled"}})
+        editor.poll()
+        assert editor.picker is None
+        assert editor.status == ""
+    finally:
+        editor.close()
+
+
+def test_reopening_workspace_diagnostics_notifies_ty_of_unopened_file_changes(tmp_path):
+    source, original, added = (tmp_path / name for name in ("source.py", "original.py", "added.py"))
+    source.write_text("value = 1\n")
+    original.write_text('value: int = "old error"\n')
+    editor = Editor(Document.open(source), Config(language_servers={"python": ("ty",)}), enable_languages=True)
+    try:
+        editor.execute("workspace-diagnostics")
+        wait_for(editor, lambda: any(item.path == original for item in editor.picker.results))
+        editor.feed("<Esc>")
+        original.write_text("value: int = 1\n")
+        added.write_text('value: int = "new error"\n')
+        editor.execute("workspace-diagnostics")
+        wait_for(editor, lambda: any(item.path == added for item in editor.picker.results))
+        assert all(item.path != original for item in editor.picker.results)
+        assert len(editor.view(0, 24)["buffers"]) == 1
+    finally:
+        editor.close()
+
+
 def test_ty_definition_and_completion(tmp_path):
     path = tmp_path / "example.py"
     path.write_text('def demo():\n    pass\n\ndemo()\nx: str = "hello"\nx.uppe\n')

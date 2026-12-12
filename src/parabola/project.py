@@ -13,22 +13,25 @@ from typing import TYPE_CHECKING
 import regex
 from pathspec import GitIgnoreSpec
 
-from .document import character_column
+from .document import character_column, disk_state
 
 if TYPE_CHECKING:
     from .lsp import Diagnostic
 
-LANGUAGE_PICKERS = {"symbols", "workspace-symbols", "references", "rename", "diagnostics", "code-actions"}
+LANGUAGE_PICKERS = {
+    "symbols", "workspace-symbols", "references", "rename", "diagnostics", "workspace-diagnostics", "code-actions",
+}
 FILE_PICKERS = {"files", "project-search"}
 PICKER_COMMANDS = {
     "files": "f", "pick-buffer": "b", "project-search": "/",
     "symbols": "s", "workspace-symbols": "S", "references": "r", "diagnostics": "d",
-    "code-actions": "a",
+    "code-actions": "a", "workspace-diagnostics": "D",
 }
 PICKER_TITLES = {
     "files": "Files", "pick-buffer": "Buffers", "project-search": "Project search",
     "symbols": "Symbols", "workspace-symbols": "Workspace symbols", "references": "References",
     "rename": "Rename", "diagnostics": "Diagnostics", "code-actions": "Code actions",
+    "workspace-diagnostics": "Workspace diagnostics",
 }
 LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k"}
 LEADER_TITLES = {**PICKER_TITLES, "hover": "Hover documentation"}
@@ -110,6 +113,18 @@ class ProjectFiles:
         return sorted(paths)
 
 
+def python_file_snapshot(root, cancelled):
+    snapshot = {}
+    for path in ProjectFiles(root, hidden=False).paths({}, cancelled):
+        if cancelled.is_set():
+            break
+        if path.suffix in {".py", ".pyi", ".pyw"} or path.name in {"pyproject.toml", "ty.toml"}:
+            version = disk_state(path)
+            if version is not None:
+                snapshot[path.as_uri()] = version
+    return snapshot
+
+
 @dataclass(frozen=True)
 class Result:
     title: str
@@ -183,11 +198,14 @@ class Picker:
         self.confirm = None
         self.file_count = 0
         self.diagnostic = diagnostic
+        self.workspace = None
         self.refresh()
 
     def close(self):
         if self.cancelled is not None:
             self.cancelled.set()
+        if self.workspace is not None:
+            self.workspace.close()
 
     def refresh(self):
         self.close()
@@ -209,6 +227,10 @@ class Picker:
             self.filter()
         elif self.kind == "diagnostics":
             self.deadline = None
+        elif self.kind == "workspace-diagnostics":
+            self.workspace = self.services.workspace_diagnostics() if self.services is not None else None
+            if self.workspace is None:
+                self.error = "No language server configured for this file"
         elif self.kind in LANGUAGE_PICKERS:
             self.generation += 1
             self.waiting = False
@@ -232,14 +254,16 @@ class Picker:
         self.preview_offset = 0
 
     def poll(self):
+        if self.kind == "workspace-diagnostics":
+            if self.workspace is not None:
+                self.workspace.poll()
+                self.update_items(self.workspace.results())
+            return
         if self.kind == "diagnostics":
             if self.services is None:
                 self.error = "No language server configured for this file"
             else:
-                items = self.services.diagnostic_results()
-                if items != self.items:
-                    self.items = items
-                    self.filter()
+                self.update_items(self.services.diagnostic_results())
             return
         if self.kind in LANGUAGE_PICKERS:
             if self.deadline is not None and monotonic() >= self.deadline:
@@ -285,6 +309,14 @@ class Picker:
             self.items, self.error = items, error
             self.waiting = False
             self.filter()
+
+    def update_items(self, items):
+        if items != self.items:
+            selected = self.results[self.selected] if self.results else None
+            self.items = items
+            self.filter()
+            if selected in self.results:
+                self.selected = self.results.index(selected)
 
     @staticmethod
     def scan(root, hidden, overlays, query, use_regex, cancelled):
@@ -393,4 +425,6 @@ class Picker:
             hint += "  Ctrl-F fixes"
         if self.kind == "code-actions":
             return f"{count} actions  ↑/↓ select  Ctrl-U/D scroll  Enter apply  Esc cancel"
+        if self.workspace is not None and (note := self.workspace.hint()):
+            hint += f"  ·  {note}"
         return hint

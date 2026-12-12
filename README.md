@@ -24,6 +24,7 @@ Press Space in Normal mode to show the leader menu, then press a listed key to r
 | `Space S` | `:workspace-symbols` | Find symbols by name in the active language workspace |
 | `Space r` | `:references` | Find usages of the symbol under the cursor |
 | `Space d` | `:diagnostics` | Browse problems in the current file |
+| `Space D` | `:workspace-diagnostics` | Browse problems in the active language workspace |
 | `Space k` | `:hover` | Show type information and documentation under the cursor |
 | `Space a` | `:code-actions` | Preview and apply code actions at the cursor or for a Visual selection |
 
@@ -64,6 +65,7 @@ symbols = "s"
 workspace-symbols = "S"
 references = "r"
 diagnostics = "d"
+workspace-diagnostics = "D"
 hover = "k"
 code-actions = "a"
 ```
@@ -81,6 +83,8 @@ Symbol and reference pickers use the active language server. Type a name to quer
 Put the cursor on a symbol and run `:rename new_name` to preview the language server's edits across the workspace. Use Up/Down to review the edits, Enter to apply them all, or Escape to cancel. Affected files become modified buffers, including files that weren't open. Each affected buffer gets one undo step. Use `:wa` when you're ready to write the changes to disk.
 
 Diagnostics underline the affected text and show their message when the cursor is on it. In the diagnostics picker, Enter jumps to the selected problem and Ctrl-F opens its code actions. Browse the edit previews and press Enter to apply an action or Escape to cancel.
+
+The workspace diagnostics picker includes ty errors in unopened files and current diagnostics from open buffers, including Ruff diagnostics on unsaved text. It follows the active language workspace, which can be narrower than the navigation root. Reopen the picker to request a fresh workspace check.
 
 Hover documentation and signature help render Markdown with syntax-highlighted code. Scroll hover with Ctrl-U/Ctrl-D, and use Alt-P/Alt-N to cycle through language-server responses or signature overloads. Signature help opens automatically while typing a call and highlights the active parameter.
 

@@ -41,7 +41,7 @@ class Config:
         if not isinstance(bindings, dict):
             raise TypeError("keybindings must be a TOML table")
         keys = {name: bindings.get(name, key) for name, key in LEADER_COMMANDS.items()}
-        for name in ("diagnostics", "hover", "code-actions"):
+        for name in ("diagnostics", "hover", "code-actions", "workspace-diagnostics"):
             if name not in bindings and keys[name] in (key for other, key in keys.items() if other != name):
                 del keys[name]
         for name, key in {"editor.leader": leader, **keys}.items():
