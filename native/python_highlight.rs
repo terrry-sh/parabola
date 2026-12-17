@@ -6,8 +6,9 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use ropey::Rope;
 use tree_house::highlighter::{Highlight, Highlighter};
+use tree_house::text_object::{CapturedNode, TextObjectQuery};
 use tree_house::{InjectionLanguageMarker, Language, LanguageConfig, LanguageLoader, Syntax};
-use tree_house_bindings::{Grammar, InputEdit, Point};
+use tree_house_bindings::{Grammar, InactiveQueryCursor, InputEdit, Point, Query};
 
 const PYTHON: Language = Language(0);
 const COMMENT: Language = Language(1);
@@ -77,6 +78,17 @@ static CONFIG: LazyLock<Result<PythonLanguages, String>> = LazyLock::new(|| {
     Ok(PythonLanguages([python, comment, regex]))
 });
 
+static TEXT_OBJECTS: LazyLock<Result<TextObjectQuery, String>> = LazyLock::new(|| {
+    let loader = CONFIG.as_ref().map_err(Clone::clone)?;
+    let query = Query::new(
+        loader.0[PYTHON.idx()].grammar,
+        include_str!("../src/parabola/queries/helix/python-textobjects.scm"),
+        |_, _| Err("Unsupported text-object predicate".into()),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(TextObjectQuery { query })
+});
+
 fn language(
     grammar: Result<Grammar, impl Display>,
     highlights: &str,
@@ -139,6 +151,102 @@ pub fn update(syntax: &mut Syntax, rope: &Rope, edit: InputEdit) -> Result<(), t
 }
 
 pub type Spans = Vec<Vec<(usize, usize, &'static str)>>;
+pub type CharRange = (usize, usize);
+
+fn parsed<'a>(
+    syntax: &'a mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+) -> PyResult<Option<&'a Syntax>> {
+    let loader = config()?;
+    Ok(syntax
+        .get_or_insert_with(|| Syntax::new(rope.slice(..), PYTHON, PARSE_TIMEOUT, loader))
+        .as_ref()
+        .ok())
+}
+
+pub fn text_objects(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    capture: &str,
+) -> PyResult<Vec<CharRange>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(Vec::new());
+    };
+    let query = TEXT_OBJECTS
+        .as_ref()
+        .map_err(|error| PyRuntimeError::new_err(error.clone()))?;
+    let root = syntax.tree().root_node();
+    let Some(nodes) = query.capture_nodes(
+        capture,
+        root,
+        rope.slice(..),
+        InactiveQueryCursor::new(0..u32::MAX, u32::MAX),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let mut ranges = Vec::new();
+    for captured in nodes {
+        let decorated = match &captured {
+            CapturedNode::Single(node)
+                if matches!(capture, "function.around" | "class.around" | "test.around") =>
+            {
+                node.parent()
+                    .filter(|parent| parent.kind() == "decorated_definition")
+            }
+            _ => None,
+        };
+        let (start, end) = decorated.map_or_else(
+            || (captured.start_byte(), captured.end_byte()),
+            |node| (node.start_byte() as usize, node.end_byte() as usize),
+        );
+        if start < end {
+            ranges.push((rope.byte_to_char(start), rope.byte_to_char(end)));
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    Ok(ranges)
+}
+
+pub fn named_selection(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    start: usize,
+    end: usize,
+    action: &str,
+) -> PyResult<Option<CharRange>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(None);
+    };
+    let start = rope.char_to_byte(start) as u32;
+    let end = rope.char_to_byte(end) as u32;
+    let root = syntax.tree().root_node();
+    let mut node = root
+        .named_descendant_for_byte_range(start, end)
+        .unwrap_or(root);
+    if action == "expand" {
+        while node.start_byte() == start && node.end_byte() == end {
+            let Some(parent) = node.parent() else {
+                return Ok(None);
+            };
+            node = parent;
+        }
+    } else {
+        let sibling = match action {
+            "previous" => node.prev_named_sibling(),
+            "next" => node.next_named_sibling(),
+            _ => None,
+        };
+        let Some(sibling) = sibling else {
+            return Ok(None);
+        };
+        node = sibling;
+    }
+    Ok(Some((
+        rope.byte_to_char(node.start_byte() as usize),
+        rope.byte_to_char(node.end_byte() as usize),
+    )))
+}
 
 pub fn visible(
     syntax: &mut Option<Result<Syntax, tree_house::Error>>,
@@ -147,10 +255,8 @@ pub fn visible(
     end: usize,
 ) -> PyResult<Spans> {
     let loader = config()?;
-    let syntax =
-        syntax.get_or_insert_with(|| Syntax::new(rope.slice(..), PYTHON, PARSE_TIMEOUT, loader));
     let mut spans = vec![Vec::new(); end - top];
-    let Ok(syntax) = syntax else {
+    let Some(syntax) = parsed(syntax, rope)? else {
         return Ok(spans);
     };
     let start_byte = rope.line_to_byte(top);

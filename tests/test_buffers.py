@@ -142,6 +142,48 @@ def test_clean_reload_preserves_cursor_and_starts_new_undo_history(tmp_path):
     assert "written" in editor.status
 
 
+def test_split_preserves_visual_selection_through_edits_and_undo(tmp_path):
+    editor, _, _ = make_editor(tmp_path)
+    try:
+        for key in ["j", "v", "l", "<C-w>", "v"]:
+            editor.feed(key)
+        assert editor.view_pane(1, 0, 2)["selection"]["spans"] == [None, [0, 2]]
+        assert editor.view(0, 2)["selection"] is None
+        for key in ["g", "g", "O", "!", "<Esc>"]:
+            editor.feed(key)
+        state = editor.view_pane(1, 0, 3)
+        assert state["lines"] == ["!", "alpha", "bravo"]
+        assert state["cursor"] == [2, 1]
+        assert state["selection"]["spans"] == [None, None, [0, 2]]
+        editor.feed("u")
+        for key in ["<C-w>", "h", "y"]:
+            editor.feed(key)
+        assert editor.register.text == "br"
+        assert editor.document.text == "alpha\nbravo"
+    finally:
+        editor.close()
+
+
+def test_reload_and_buffer_deletion_update_all_split_panes(tmp_path):
+    editor, first, second = make_editor(tmp_path)
+    try:
+        editor.feed("j")
+        editor.feed("l")
+        editor.execute("split")
+        editor.feed("k")
+        first.write_text("changed\nsecond line\n")
+        editor.poll()
+        assert editor.view_pane(1, 0, 2)["cursor"] == [1, 1]
+        assert editor.view_pane(1, 0, 2)["lines"] == ["changed", "second line"]
+        assert editor.view(0, 2)["cursor"] == [0, 1]
+        editor.open_path(second, activate=False)
+        editor.execute("bd")
+        assert editor.pane_layout()["panes"] == [(1, 2), (2, 2)]
+        assert editor.view_pane(1, 0, 2)["lines"] == ["charlie"]
+    finally:
+        editor.close()
+
+
 def test_external_conflicts_require_explicit_resolution(tmp_path):
     editor, first, second = make_editor(tmp_path)
     editor.feed("x")

@@ -28,18 +28,58 @@ Press Space in Normal mode to show the leader menu, then press a listed key to r
 | `Space k` | `:hover` | Show type information and documentation under the cursor |
 | `Space a` | `:code-actions` | Preview and apply code actions at the cursor or for a Visual selection |
 | `Space g` | `:changes` | Review and edit Git changes |
+| `Space j` | `:jumplist` | Browse previous jumps with a preview |
+| `Space ?` | `:command-palette` | Find and run a command by name |
+| `Space '` | `:last-picker` | Reopen the last picker with its query and options |
+| `Space e` | `:file-explorer` | Browse the project directory tree |
+| `Space .` | `:file-explorer-here` | Browse from the current file's directory |
+| `Space w` | `:windows` | Show split-window commands |
 
 Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview, and press Enter to open or Escape to cancel. Project discovery honors nested `.gitignore` rules. Ctrl-D toggles dotfiles; Ctrl-R toggles regex search in the project search picker. Search defaults to literal text and uses unsaved in-project buffers in place of their disk contents. No `rg`, `fd`, or `fzf` installation is required.
 
-Pass several paths to open a session with multiple buffers. Use `:edit <path>` to open another file, `:ls` to list buffers, `:bn` / `:bp` to cycle, `:b N` to select by number, and `:b#` to return to the previous buffer. Switching preserves unsaved text, undo history, and cursor positions. `:w` writes the current buffer, `:wa` writes all modified buffers, and `:wqa` writes them and quits. `:q` refuses to discard unsaved changes in any buffer; `:q!` explicitly discards them. `:bd` closes the current buffer, and `:bd!` discards its edits. To name an unnamed buffer, use `:w <new-path>`.
+In the file explorer, Right expands a directory, Left collapses it or selects its parent, and Enter opens a file or toggles a directory. Ctrl-D toggles dotfiles. The explorer lists ignored files too, so you can open them directly.
+
+Pass several paths to open a session with multiple buffers. Use `:edit <path>` to open another file, `:ls` to list buffers, `:bn` / `:bp` to cycle, `:b N` to select by number, and `:b#` to return to the previous buffer. Switching preserves unsaved text, undo history, and cursor positions. `:w` writes the current buffer, `:wa` writes all modified buffers, and `:wqa` writes them and quits. `:bd` closes the current buffer, and `:bd!` discards its edits. To name an unnamed buffer, use `:w <new-path>`.
+
+Use `:split` to open a window below or `:vsplit` to open one to the right. Both accept an optional file path and otherwise show the current buffer. Windows have independent cursors, Visual selections, and scroll positions. Windows showing the same buffer see edits immediately and share undo history.
+
+Press `Ctrl-W` or `Space w`, then `s` or `v` to split; `h`, `j`, `k`, or `l` (or arrow keys) to focus an adjacent window; `w` or `W` to cycle forward or backward; `c` to close; or `o` to keep only the current window. `:close` and `:only` leave the buffers open. `:q` closes the current window if there are several, or quits from the last one. Use `:qa` to quit all windows at once. Quitting checks for unsaved changes in every buffer; `:qa!` or `:q!` from the last window discards those changes.
 
 Clean buffers reload when their files change on disk, with fresh undo history. Ordinary saves refuse to overwrite external edits or recreate a deleted file. Use `:e!` to take the disk version or `:w!` to keep the buffer version. If the file is missing, its text stays visible.
 
 Use `h`, `j`, `k`, `l` or arrows to move; `w`, `b`, and `e` to move by word; and `gg` / `G` to jump. Insert text with `i`, `a`, or `o`, then press Escape. Try `dw` to delete a word, `yy` and `p` to copy and paste a line, `/` and `n` to search, and `u` / Ctrl-R to undo and redo. Use `:w` to save, `:q` to quit, or `:wq` for both. `:q!` discards unsaved edits.
 
+In Normal mode, use `r` followed by a character to replace text, `J` to join lines, and `D` or `C` to delete or change through the end of the line. Use `gv` to reselect the previous Visual range in the current buffer.
+
 In Normal mode, Ctrl-O (or `:jump-back`) goes to an older jump, and Ctrl-I (or Tab) goes to a newer one. Both keys accept a count. The session jump list includes `gg` / `G`, searches, file opens, and symbol, reference, and definition jumps.
 
 Use `f`/`F` to find a character on the current line or `t`/`T` to stop next to it. Repeat the find with `;` or reverse it with `,`. Use `iw` or `aw` with a command such as `ciw`, `daw`, or `viw` to select the inner word or the word with adjacent whitespace. `iW` and `aW` treat punctuation as part of the same nonblank word.
+
+Use `%` to jump to the matching `()`, `[]`, or `{}`. Use bracket or quote text objects with the same operators: `ci(` changes a parenthesized expression, `da[` removes a bracketed expression and its brackets, and `vi"` selects the contents of a double-quoted string. Brackets can span lines; quote objects stay on the current line.
+
+In Python buffers, use `]f` / `[f` for functions, `]t` / `[t` for classes, `]a` / `[a` for arguments or parameters, `]T` / `[T` for tests, and `]e` / `[e` for collection entries. A count skips that many matches. The same objects work with `i` or `a` for operators and Visual selections: `cif` changes a function body, `daf` deletes its definition and decorators, and `daa` removes an argument with its separator. `ic` / `ac` select a comment or comment group. Use `mo` to expand to a syntax node or its parent, `mi` to shrink back, and `m[` / `m]` to select the previous or next sibling.
+
+Rust also supports `[f` / `]f` and `if` / `af` for functions and closures, and `[a` / `]a` and `ia` / `aa` for parameters, arguments, generics, and struct literal fields. For example, `daa` removes an initializer field with its comma. `af` includes leading attributes and can select a bodyless trait method signature. In a function with a body, `cif` leaves the braces in place. Use `mo` / `mi` to expand or shrink a syntax-node selection and `m[` / `m]` to select a sibling. These commands use the live Tree-sitter parse, so they work on unsaved edits without `rust-analyzer`.
+
+In Rust, `[t` / `]t` jump between structs, enums, unions, traits, and `impl` blocks. `at` includes the declaration and its leading attributes; `it` selects the body contents inside braces or tuple-struct parentheses. A unit struct has an `at` object and no inner body.
+
+Use `[T` / `]T` to jump between Rust `#[test]` functions. `iT` selects the test body inside its braces, and `aT` includes the function, `#[test]`, and any intervening attributes or comments.
+
+In Rust, `ic` selects one comment. `ac` selects a group of line comments or a whole block comment. Both include the comment delimiters.
+
+Use `[e` / `]e` to move between Rust entries in arrays, tuples, tuple patterns, and `vec!` initializers, as well as enum variants and struct fields. `ae` selects the whole entry, and `ie` selects the part under the cursor when a field has separate components, such as its name and value. For entries without separate parts, both select the whole entry.
+
+The same node-selection keys work on headings, paragraphs, and list items in Markdown; values, object members, and array elements in JSON; scalars, mapping entries, and sequence items in YAML; and values, keys, and tables in TOML. They use the live Tree-sitter parse, including unsaved edits.
+
+Use `gcc` to toggle a line comment or `gc` with a motion or Visual selection to comment multiple lines in Python, Rust, YAML, or TOML. Use `gCC` or Visual `gC` for block comments in Rust and Markdown. `>>` and `<<` shift indentation; use `>` or `<` with a motion or in Visual mode. In Insert mode, Ctrl-T and Ctrl-D shift the current line.
+
+With a Visual selection, press `S` followed by a bracket or quote to surround it. Use `mr` followed by the old and new delimiter to replace a surrounding pair (for example, `mr)]` changes parentheses to square brackets), or `md` followed by a delimiter to remove the pair.
+
+Use `"+y` with a motion or in Visual mode, or `"+yy` for a whole line, to yank to the system clipboard. Use `"+p` or `"+P` to paste from it. On macOS this uses `pbcopy` and `pbpaste`; on Linux it uses `wl-copy`/`wl-paste`, `xclip`, or `xsel` when available. In a headless session, the clipboard belongs to the machine running the editor.
+
+For named text registers, use `"ayy` to copy a line to `a`, `"ap` to put it, or `"Ayy` to append. Use Ctrl-R then `a` to insert the register while typing. `"_d` and `"_c` leave the current yank intact.
+
+Pasting from a terminal that supports bracketed paste inserts the text as a unit, preserving tabs and indentation and using the buffer's line endings. Auto-pairs, auto-indent, and completion don't run on pasted text. In Normal mode, a paste goes after the cursor; in Visual mode, it replaces the selection.
 
 Press `v` to select characters or `V` to select whole lines. Use motions to extend the selection, `o` to swap ends, `y` to yank, `d` to delete, `c` to change, and `p` or `P` to replace it from the unnamed register. `P` preserves the source register. Escape returns to Normal mode.
 
@@ -49,7 +89,13 @@ Press `.` to repeat the last change at the cursor. Type `qa` to start recording 
 
 Press `Q` to toggle an extra cursor at the current position, or select several lines and press `Q` to mark one on each line. Use `[C` and `]C` to jump between marks, `q=` to toggle relative movement at all cursors, Ctrl-L to clear the marks, and `gQ` to restore them. `i`, `a`, `I`, `A`, `x`, and supported `d` and `c` motions edit all marked positions and the primary cursor. Undo and redo apply to the whole edit at once.
 
+To edit independent Visual ranges, select text with `v`, `V`, or a text object and press `gQ` in Visual mode to mark it. Move and repeat for as many ranges as you want. Leave the final range active and use `d`, `c`, `y`, `p`, `P`, or bracketed paste to operate on them all. For example, `viwgQwviwc` changes two words of different lengths; type the replacement once and press Escape. Overlapping ranges are edited once, and ranges that meet at the same insertion point after `c` share a cursor. Yanks collect text in document order separated by line breaks. One `u` undoes the edit across all ranges. Applied ranges become point cursors; Ctrl-L in Normal mode clears any remaining marks.
+
 `*` searches forward for the word under the cursor and `#` searches backward. After a word search or `/pattern`, use `zqn` to place a cursor at every match. For example, `*zqncw` starts replacing every occurrence of a word.
+
+In Visual mode, press `gs`, enter a regex, and press Enter to turn matches inside the selection into independent Visual ranges. Press Enter on an empty prompt to reuse the last search. Characterwise and linewise selections allow multiline matches; block selections search each row's fully covered characters separately. Empty matches and matches that split a displayed character are skipped. The new ranges replace any previously marked ranges, and one `u` undoes a change across the matches.
+
+Use `:s/old/new/` on the current line or `:%s/old/new/g` across the buffer. Pressing `:` in Visual mode fills in `'<,'>` so `s/old/new/g` runs on the selected lines. Substitution uses the same regex syntax as `/`; `\1` inserts a capture and `&` inserts the whole match. Add `g` for all matches on each line, `i` to ignore case, and `c` to confirm each match. At confirmation, use `y` to replace, `n` to skip, `a` to replace the rest, `l` to replace this match and stop, or `q` / Escape to stop. Accepted replacements undo together.
 
 The default config path is `$XDG_CONFIG_HOME/parabola/config.toml`, or `~/.config/parabola/config.toml`. An example:
 
@@ -57,6 +103,10 @@ The default config path is `$XDG_CONFIG_HOME/parabola/config.toml`, or `~/.confi
 [editor]
 insert-final-newline = false
 leader = " "  # Default. Use "\\" for a backslash leader and Space to move right.
+auto-indent = true  # Also enable indentation in plain-text buffers.
+auto-pairs = false  # Set to true to auto-close brackets and quotes.
+soft-wrap = false  # Set to true to wrap long lines in the terminal editor.
+inlay-hints = false  # Set to true to display hints from capable language servers.
 
 [keybindings]
 files = "f"
@@ -66,11 +116,37 @@ symbols = "s"
 workspace-symbols = "S"
 references = "r"
 diagnostics = "d"
+jumplist = "j"
+command-palette = "?"
+last-picker = "'"
+file-explorer = "e"
+file-explorer-here = "."
+windows = "w"
 workspace-diagnostics = "D"
 hover = "k"
 code-actions = "a"
 changes = "g"
 ```
+
+Use `[keys.normal]`, `[keys.insert]`, and `[keys.visual]` to customize editing keys by mode. The Visual table applies to characterwise, linewise, and blockwise selections. Existing bindings still work unless you override them.
+
+```toml
+[keys.normal]
+"<C-s>" = ":w"
+gh = "0"
+
+[keys.insert]
+jk = "<Esc>"
+
+[keys.visual]
+x = "y"
+```
+
+Values are built-in key sequences, Ex commands starting with `:`, or `false` to disable a binding. Use names such as `<Esc>`, `<CR>`, `<Left>`, `<F5>`, and `<Space>` for special keys. A mapped sequence uses the built-in meanings of its keys, so mappings do not expand recursively. A partial sequence waits up to half a second before resolving. In the example, `j` still types normally in Insert mode if you pause or follow it with a key other than `k`. Keymaps apply at editing-command boundaries; operator motions, leader-menu choices, prompts, and pickers keep their existing keys.
+
+By default, Enter, `o`, and `O` carry over indentation in recognized languages. Python also indents multiline calls, collections, and suite headers, and aligns a closing delimiter typed on its own line. Set `auto-indent = false` to disable this.
+
+Use `:wrap` or `:nowrap` to toggle soft wrap for the session. Wrapping affects the terminal display; line motions, edits, and saved text still use document lines.
 
 ## Git Changes
 
@@ -137,7 +213,15 @@ Hover documentation and signature help render Markdown with syntax-highlighted c
 
 In Insert mode, completions appear near the cursor as you type. Use Up/Down or Ctrl-P/Ctrl-N to select an item, then Enter or Tab to accept it. Ctrl-N requests suggestions on demand and Ctrl-E dismisses the popup. Enter and Tab keep their normal Insert-mode behavior until you select a suggestion.
 
-Use `:servers` to see available servers, `:complete` to list completions, `:definition` to jump, `:fix` to list fixes on the cursor line, and `:format` to format. Select an offered item with `:pick N`. An alternative Python server can replace ty while retaining Ruff:
+When a completion inserts a snippet, Tab and Shift-Tab move between numbered placeholders in Insert mode. Type or paste to replace the selected default; repeated placeholders update together. Choice placeholders start with their first option, which you can replace. The last Tab moves to the snippet's final cursor position and restores ordinary Tab behavior. Escape leaves Insert mode and ends placeholder navigation. One `u` undoes the insert, including placeholder changes and any additional edits supplied by the completion.
+
+TextMate-style transforms can format snippet variables and mirrored placeholders using regex captures, case changes, and conditional text. For example, `${1/(.+)/${1:/upcase}/}` displays an uppercase copy of placeholder 1 and updates as you edit it. Transformed copies are skipped when tabbing between placeholders.
+
+Use `gd`, `gD`, `gy`, or `gi` to jump to a definition, declaration, type definition, or implementation when a language server supports the request. The corresponding commands are `:definition`, `:declaration`, `:type-definition`, and `:implementation`. Use `[d` / `]d` for the previous or next diagnostic, or `[D` / `]D` for the first or last one.
+
+Set `[editor] inlay-hints = true` in `config.toml`, or run `:inlay-hints` to toggle them for the session. A capable language server can supply inline type and parameter labels. Hints are display-only: they may shift or wrap text on screen, but they do not change cursor coordinates, selections, copied text, or saved files. Themes can style `ui.virtual.inlay-hint` and its `.type` and `.parameter` scopes.
+
+Use `:servers` to see available servers, `:complete` to list completions, `:fix` to list fixes on the cursor line, and `:format` to format the buffer. Press `=` in a Visual selection to format just that range when the server supports range formatting. Select an offered item with `:pick N`. An alternative Python server can replace ty while retaining Ruff:
 
 ```toml
 [language.python]
@@ -162,13 +246,22 @@ The headless instance accepts one UI connection at a time. Disconnecting leaves 
 | --- | --- | --- |
 | `parabola.info` | `[]` | `{"version": 1}` |
 | `parabola.view` | `[top, height]` or `[top, height, changes_top]` | Document lines and render state for the requested viewport |
+| `parabola.panes` | `[]` | Active window ID, split layout, window/buffer pairs, and overlay state |
+| `parabola.pane_view` | `[window, top, height]` | Document render state for a specific window |
 | `parabola.key` | `[key]` | `{"closed": boolean}` after handling a key such as `w`, `<Esc>`, or `<CR>` |
+| `parabola.paste` | `[text]` | `{"closed": boolean}` after inserting a literal paste (up to 1,048,576 code points) |
 
 Rows and document columns are zero-based. View columns and highlight ranges count Unicode code points. If highlight ranges overlap, the first matching range takes precedence. When Visual mode is active, `parabola.view` also returns `selection`: an anchor, a `linewise` flag, and per-visible-row half-open spans (or `null` for an unselected row). For characterwise and linewise selections a span may include a position past the text to indicate a selected line ending. When `blockwise` is `true`, the spans are in display cells instead, and a `null` end means through that row's end of line. Clients pull view state to display changes.
+
+`marked_selections` contains the secondary Visual ranges as a list of half-open spans for each visible row, in code-point columns. It is empty when the window has no marked ranges.
+
+`inlay_hints` contains virtual labels by visible row, as `[column, text, kind]` entries; `column` is a document code-point column, `text` includes server-requested padding, and `kind` is `type`, `parameter`, or an empty string. The labels are separate from `lines` and do not change any document coordinates.
 
 `extra_cursors` lists visible marked positions in document coordinates, including the primary position when marked. `cursor_count` counts all marks, and `follow` indicates whether relative Normal-mode motions are mirrored.
 
 `buffer` is the current buffer number. `buffers` lists the open buffers as `{number, path, dirty}` entries; numbers stay stable until the buffer is closed. Buffer commands work through `parabola.key` just as they do in the TUI.
+
+`parabola.panes` returns `{active, layout, panes, overlay}`. A layout is either a window ID or `[axis, first, second]`, where `horizontal` places the first child above the second and `vertical` places it to the left. `panes` contains `[window, buffer]` pairs. `overlay` is true when a picker or Changes occupies the terminal workspace. `parabola.view` continues to report the focused window.
 
 When Changes is open, `changes` includes sidebar `labels`, `selected`, `focus`, `staged`, and the diff `rows`. Diff rows use display coordinates: `top` is the first returned display row and `cursor_row` is relative to it. Editable rows have a zero-based document `line`; deleted and folded rows have none. `changes_top` scrolls the editable projection without changing the document viewport. In the normal editor, `git_marks` holds gutter markers for visible document rows when a comparison is available.
 
@@ -178,7 +271,7 @@ When Changes is open, `changes` includes sidebar `labels`, `selected`, `focus`, 
 
 ```sh
 uv run pytest
-uv run python tests/record_fixtures.py --nvim /path/to/nvim-0.12.7
+uv run python tests/record_fixtures.py --nvim /path/to/nvim-0.13.0
 cargo clippy --locked -- -D warnings
 ```
 
@@ -188,18 +281,12 @@ To reproduce the import, save the linked upstream JSON locally and run:
 
 ```sh
 uv run python tests/import_vimlet.py /path/to/conformance.json
-uv run python tests/record_fixtures.py --suite vimlet --nvim /path/to/nvim-0.12.7
+uv run python tests/record_fixtures.py --suite vimlet --nvim /path/to/nvim-0.13.0
 ```
 
-The importer checks the upstream file's SHA-256. The recorder independently checks expected text, UTF-8 byte cursor offset, mode, unnamed register, and active Visual anchor against Neovim. Pass `--write` to regenerate expectations. The suite covers characterwise, linewise, and blockwise Visual mode, word text objects, dot repeat, and macros for implemented commands.
+The importer checks the upstream file's SHA-256. The recorder uses [Neovim v0.13.0](https://github.com/neovim/neovim/releases/tag/v0.13.0) for the base, Vimlet, and native multicursor suites. Run it without `--suite` to verify all three, or use `--suite multicursor` to verify just the multicursor cases. Pass `--write` to regenerate expectations.
 
-Multicursor expectations use Neovim `v0.13.0-dev-2253+g9ac77ca701`. Verify them separately:
-
-```sh
-uv run python tests/record_fixtures.py --suite multicursor --nvim /path/to/pinned/nvim
-```
-
-The [build pin](tests/fixtures/neovim-multicursor-pin.json) records the source commit and release archive checksums. The nightly tag moves; use an archive matching the pin, or build from the pinned commit in a Neovim checkout with its Git history. To verify both references together, pass the stable executable to `--nvim` and the development executable to `--nvim-multicursor`.
+The recorder checks text, UTF-8 byte cursor offset, mode, unnamed register, and the active Visual anchor, plus the marked positions and follow mode in multicursor cases. The [build pin](tests/fixtures/neovim-pin.json) records the source commit and release archive checksums.
 
 [CI](.github/workflows/ci.yml) runs lint, tests, and a clean wheel-install smoke test on macOS and Linux with Python 3.12 and 3.13.
 

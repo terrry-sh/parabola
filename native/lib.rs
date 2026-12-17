@@ -94,6 +94,22 @@ impl Text {
         python_highlight::visible(&mut self.python_syntax, &self.rope, top, end)
     }
 
+    fn python_text_objects(&mut self, capture: &str) -> PyResult<Vec<python_highlight::CharRange>> {
+        python_highlight::text_objects(&mut self.python_syntax, &self.rope, capture)
+    }
+
+    fn python_named_selection(
+        &mut self,
+        start: usize,
+        end: usize,
+        action: &str,
+    ) -> PyResult<Option<python_highlight::CharRange>> {
+        if start > end || end > self.rope.len_chars() {
+            return Err(PyIndexError::new_err("range outside document"));
+        }
+        python_highlight::named_selection(&mut self.python_syntax, &self.rope, start, end, action)
+    }
+
     fn char_to_byte(&self, index: usize) -> PyResult<usize> {
         self.rope.try_char_to_byte(index).map_err(index_error)
     }

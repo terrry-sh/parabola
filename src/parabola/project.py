@@ -22,19 +22,27 @@ LANGUAGE_PICKERS = {
     "symbols", "workspace-symbols", "references", "rename", "diagnostics", "workspace-diagnostics", "code-actions",
 }
 FILE_PICKERS = {"files", "project-search"}
+EXPLORER_PICKERS = {"file-explorer", "file-explorer-here"}
 PICKER_COMMANDS = {
     "files": "f", "pick-buffer": "b", "project-search": "/",
     "symbols": "s", "workspace-symbols": "S", "references": "r", "diagnostics": "d",
     "code-actions": "a", "workspace-diagnostics": "D",
+    "jumplist": "j", "command-palette": "?",
+    "file-explorer": "e", "file-explorer-here": ".",
 }
 PICKER_TITLES = {
     "files": "Files", "pick-buffer": "Buffers", "project-search": "Project search",
     "symbols": "Symbols", "workspace-symbols": "Workspace symbols", "references": "References",
     "rename": "Rename", "diagnostics": "Diagnostics", "code-actions": "Code actions",
     "workspace-diagnostics": "Workspace diagnostics",
+    "jumplist": "Jump list", "command-palette": "Command palette",
+    "file-explorer": "File explorer", "file-explorer-here": "File explorer here",
 }
-LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k", "changes": "g"}
-LEADER_TITLES = {**PICKER_TITLES, "hover": "Hover documentation", "changes": "Changes"}
+LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k", "changes": "g", "last-picker": "'", "windows": "w"}
+LEADER_TITLES = {
+    **PICKER_TITLES, "hover": "Hover documentation", "changes": "Changes", "last-picker": "Last picker",
+    "windows": "Windows",
+}
 MATCH_LIMIT = 2_000
 
 
@@ -138,6 +146,55 @@ class Result:
     symbol: str | None = None
     diagnostic: "Diagnostic | None" = None
     apply: Callable[[], None] | None = None
+    directory: bool = False
+
+
+@dataclass(frozen=True)
+class PickerState:
+    kind: str
+    query: str
+    hidden: bool
+    use_regex: bool
+    selected_title: str | None
+    tree_root: Path | None = None
+    expanded: tuple[Path, ...] = ()
+
+
+class FileTree:
+    def __init__(self, root, expanded=()):
+        self.root = root
+        self.expanded = set(expanded) | {root}
+        self.error = ""
+
+    def children(self, path, hidden):
+        try:
+            with os.scandir(path) as entries:
+                children = []
+                for entry in entries:
+                    if not hidden and entry.name.startswith("."):
+                        continue
+                    directory = entry.is_dir(follow_symlinks=False)
+                    if directory or entry.is_file():
+                        children.append((Path(entry.path), directory))
+        except OSError as error:
+            self.error = str(error)
+            return []
+        return sorted(children, key=lambda item: (not item[1], item[0].name.casefold(), item[0].name))
+
+    def items(self, hidden):
+        self.error = ""
+        pending = list(reversed(self.children(self.root, hidden)))
+        results = []
+        while pending:
+            path, directory = pending.pop()
+            expanded = directory and path in self.expanded
+            depth = len(path.relative_to(self.root).parts) - 1
+            marker = ("▾ " if expanded else "▸ ") if directory else "  "
+            label = "  " * depth + marker + path.name + ("/" if directory else "")
+            results.append(Result(label, path, directory=directory))
+            if expanded:
+                pending.extend(reversed(self.children(path, hidden)))
+        return results
 
 
 def scan_project(root, hidden, overlays, query, use_regex, cancelled):
@@ -177,12 +234,13 @@ def scan_project(root, hidden, overlays, query, use_regex, cancelled):
 
 
 class Picker:
-    def __init__(self, kind, editor, query="", *, diagnostic=None):
+    def __init__(self, kind, editor, query="", *, diagnostic=None, state=None):
         self.kind = kind
         self.editor = editor
-        self.query = query
-        self.use_regex = False
-        self.hidden = False
+        self.query = query if state is None else state.query
+        self.use_regex = state.use_regex if state is not None else False
+        self.hidden = state.hidden if state is not None else False
+        self.restore_title = state.selected_title if state is not None else None
         self.selected = 0
         self.results = []
         self.items = []
@@ -199,6 +257,14 @@ class Picker:
         self.file_count = 0
         self.diagnostic = diagnostic
         self.workspace = None
+        self.tree = None
+        if kind in EXPLORER_PICKERS:
+            root = editor.root
+            if kind == "file-explorer-here" and editor.document.path is not None:
+                root = editor.document.path.resolve().parent
+            if state is not None and state.tree_root is not None:
+                root = state.tree_root
+            self.tree = FileTree(root, state.expanded if state is not None else ())
         self.refresh()
 
     def close(self):
@@ -225,6 +291,11 @@ class Picker:
                 marker = "+" if buffer.document.dirty else " "
                 self.items.append(Result(f"{buffer.number}{marker} {name}", path, buffer.number))
             self.filter()
+        elif self.kind in {"command-palette", "jumplist"}:
+            self.items = self.editor._command_items() if self.kind == "command-palette" else self.editor._jump_items()
+            self.filter()
+        elif self.tree is not None:
+            self._refresh_tree()
         elif self.kind == "diagnostics":
             self.deadline = None
         elif self.kind == "workspace-diagnostics":
@@ -250,6 +321,9 @@ class Picker:
             terms = self.query.casefold().split()
             self.results = [item for item in self.items if all(term in item.title.casefold() for term in terms)]
         self.selected = 0
+        if self.restore_title is not None and self.results:
+            self.selected = next((i for i, result in enumerate(self.results) if result.title == self.restore_title), 0)
+            self.restore_title = None
         self.preview = None
         self.preview_offset = 0
 
@@ -326,6 +400,8 @@ class Picker:
             return cancelled, ([], str(error) or "Search timed out")
 
     def feed(self, key):
+        if self.tree is not None and self._tree_key(key):
+            return
         if key in {"<Up>", "<Down>", "<C-p>", "<C-n>"}:
             direction = -1 if key in {"<Up>", "<C-p>"} else 1
             self.selected = (self.selected + direction) % max(1, len(self.results))
@@ -338,6 +414,12 @@ class Picker:
         elif key in {"<Esc>", "<CR>"} or (key == "<C-f>" and self.kind == "diagnostics"):
             if key != "<Esc>" and (not self.results or (self.kind == "rename" and self.confirm is None)):
                 return
+            if self.kind not in {"rename", "code-actions"}:
+                title = self.results[self.selected].title if self.results else None
+                root = self.tree.root if self.tree is not None else None
+                expanded = tuple(sorted(self.tree.expanded)) if self.tree is not None else ()
+                self.editor.last_picker = PickerState(self.kind, self.query, self.hidden, self.use_regex, title,
+                                                      root, expanded)
             self.editor.picker = None
             self.close()
             if key == "<C-f>":
@@ -357,14 +439,65 @@ class Picker:
             self.use_regex = not self.use_regex
             self.refresh()
         elif self.kind != "rename" and (key == "<BS>" or len(key) == 1):
-            self.query = self.query[:-1] if key == "<BS>" else self.query + key
-            if self.kind in {"project-search", "workspace-symbols"}:
-                self.refresh()
-            else:
+            self._set_query(self.query[:-1] if key == "<BS>" else self.query + key)
+
+    def _tree_key(self, key):
+        item = self.results[self.selected] if self.results else None
+        if key == "<C-d>":
+            self.hidden = not self.hidden
+            self._refresh_tree(item.path if item is not None else None)
+            return True
+        if item is None or key not in {"<Left>", "<Right>", "<CR>"}:
+            return False
+        path = item.path
+        expanded = path in self.tree.expanded
+        if key == "<Left>":
+            if expanded:
+                self.tree.expanded.remove(path)
+                self._refresh_tree(path)
+            elif path.parent != self.tree.root:
+                self._refresh_tree(path.parent)
+            return True
+        if not item.directory:
+            return key == "<Right>"
+        if expanded and key == "<CR>":
+            self.tree.expanded.remove(path)
+        elif not expanded:
+            self.tree.expanded.add(path)
+        self._refresh_tree(path)
+        return True
+
+    def _refresh_tree(self, selected=None):
+        self.items = self.tree.items(self.hidden)
+        self.error = self.tree.error
+        self.filter()
+        if selected is not None:
+            selected_index = next((index for index, item in enumerate(self.results) if item.path == selected), None)
+            if selected_index is None and self.query and any(item.path == selected for item in self.items):
+                self.query = ""
                 self.filter()
+                selected_index = next(index for index, item in enumerate(self.results) if item.path == selected)
+            if selected_index is not None:
+                self.selected = selected_index
+
+    def append_query(self, text):
+        if self.kind != "rename":
+            self._set_query(self.query + text)
+
+    def _set_query(self, text):
+        self.query = text
+        self.restore_title = None
+        if self.kind in {"project-search", "workspace-symbols"}:
+            self.refresh()
+        else:
+            self.filter()
 
     def read_preview(self, result):
-        if result.row is not None and result.encoding is None:
+        if result.directory:
+            children = self.tree.children(result.path, self.hidden)
+            return [path.name + ("/" if directory else "") for path, directory in children[:8]], None
+        if ((result.row is not None and result.encoding is None)
+                or (result.path is None and result.buffer is None)):
             return result.preview, result.preview_row
         start = max(0, (result.row or 0) - 3)
         preview_row = result.row - start if result.row is not None else None
@@ -431,6 +564,10 @@ class Picker:
             hint += "  Ctrl-F fixes"
         if self.kind == "code-actions":
             return f"{count} actions  ↑/↓ select  Ctrl-U/D scroll  Enter apply  Esc cancel"
+        if self.kind == "command-palette":
+            return f"{count} commands  ↑/↓ select  Enter run  Esc cancel"
+        if self.tree is not None:
+            return "↑/↓ select  ←/→ collapse/expand  Enter open  Ctrl-D dotfiles  Esc close"
         if self.workspace is not None and (note := self.workspace.hint()):
             hint += f"  ·  {note}"
         return hint

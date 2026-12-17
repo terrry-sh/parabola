@@ -20,11 +20,18 @@ from .document import Document, character_column, disk_state, utf_units
 from .documentation import HelpPage, documentation_page, signature_page
 from .languages import LANGUAGES, resolve_server
 from .project import Result, navigation_root, python_file_snapshot
+from .snippets import expand_snippet
 
 LOCATION_REQUESTS = {
     "symbols": ("textDocument/documentSymbol", "documentSymbolProvider", "No symbols in this file"),
     "workspace-symbols": ("workspace/symbol", "workspaceSymbolProvider", "No matching workspace symbols"),
     "references": ("textDocument/references", "referencesProvider", "No references found"),
+}
+GOTO_REQUESTS = {
+    "definition": ("definition", "definitionProvider", "Definition not found"),
+    "declaration": ("declaration", "declarationProvider", "Declaration not found"),
+    "type-definition": ("typeDefinition", "typeDefinitionProvider", "Type definition not found"),
+    "implementation": ("implementation", "implementationProvider", "Implementation not found"),
 }
 SYMBOL_KINDS = (
     "", "file", "module", "namespace", "package", "class", "method", "property", "field",
@@ -61,6 +68,38 @@ def document_offset(document, position, encoding):
         return len(document.rope)
     column = character_column(document.line(row), target, encoding)
     return document.offset(row, column)
+
+
+def inlay_hint_rows(document, response, encoding):
+    rows = {}
+    for item in response:
+        try:
+            position = item["position"]
+            row, units = position["line"], position["character"]
+            if type(row) is not int or not 0 <= row < document.line_count or type(units) is not int:
+                continue
+            line = document.line(row)
+            if not 0 <= units <= utf_units(line, encoding):
+                continue
+            column = character_column(line, units, encoding)
+            label = item["label"]
+            if isinstance(label, list):
+                label = "".join(part["value"] for part in label)
+            if not isinstance(label, str):
+                continue
+            label = " ".join(label.splitlines()).replace("\t", " ")
+            if not label.strip():
+                continue
+            label.encode("utf-8")
+            text = (" " if item.get("paddingLeft") is True else "") + label
+            if item.get("paddingRight") is True:
+                text += " "
+            kind = item.get("kind")
+            kind = {1: "type", 2: "parameter"}.get(kind, "") if type(kind) is int else ""
+            rows.setdefault(row, []).append((column, text, kind))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return rows
 
 
 def file_uri_path(uri):
@@ -279,6 +318,7 @@ class LanguageServer:
         self.pending_saves = set()
         self.workspace_files = None
         self.version = 0
+        self.inlay_refresh = 0
         Thread(target=self._read, daemon=True).start()
         initialize = {
             "processId": os.getpid(),
@@ -286,12 +326,20 @@ class LanguageServer:
             "workspaceFolders": [{"uri": root.as_uri(), "name": root.name}],
             "capabilities": {
                 "general": {"positionEncodings": ["utf-8", "utf-16", "utf-32"]},
-                "workspace": {"workspaceEdit": {"documentChanges": True}},
+                "workspace": {
+                    "workspaceEdit": {"documentChanges": True},
+                    "inlayHint": {"refreshSupport": True},
+                },
                 "textDocument": {
-                    "completion": {"completionItem": {"snippetSupport": False}},
+                    "completion": {
+                        "completionItem": {"snippetSupport": True},
+                        "completionList": {"itemDefaults": ["editRange", "insertTextFormat"]},
+                    },
+                    **{method: {"linkSupport": True} for method, _, _ in GOTO_REQUESTS.values()},
                     "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                     "hover": {"contentFormat": ["markdown", "plaintext"]},
+                    "inlayHint": {"dynamicRegistration": False},
                     "signatureHelp": {"signatureInformation": {
                         "documentationFormat": ["markdown", "plaintext"],
                         "parameterInformation": {"labelOffsetSupport": True},
@@ -369,6 +417,9 @@ class LanguageServer:
                     identifier = message["id"]
                     if method == "workspace/configuration":
                         self.send(id=identifier, result=[None] * len(params.get("items", [])))
+                    elif method == "workspace/inlayHint/refresh":
+                        self.inlay_refresh += 1
+                        self.send(id=identifier, result=None)
                     elif method in {"client/registerCapability", "client/unregisterCapability", "window/workDoneProgress/create"}:
                         self.send(id=identifier, result=None)
                     else:
@@ -697,6 +748,7 @@ class LanguageWorkspaces:
         services = self.documents.pop(number, None)
         if services is None:
             return
+        services.cancel_inlay_hints()
         for server in services.servers[:]:
             try:
                 server.forget(services.uri)
@@ -745,6 +797,14 @@ class LanguageWorkspaces:
         self.servers.clear()
 
 
+@dataclass
+class InlayHints:
+    key: tuple[Document, int, tuple[tuple[LanguageServer, int], ...]]
+    deadline: float | None
+    requests: dict[LanguageServer, int] = field(default_factory=dict)
+    rows: dict[LanguageServer, dict[int, list[tuple[int, str, str]]]] = field(default_factory=dict)
+
+
 class LanguageServices:
     def __init__(self, editor, buffer, language):
         self.editor = editor
@@ -759,6 +819,8 @@ class LanguageServices:
         self.revision = None
         self.sent_text = ""
         self.activation = 0
+        self.goto_request = 0
+        self.inlay_hints = None
 
     def report(self, status):
         self.editor.status = status
@@ -816,9 +878,73 @@ class LanguageServices:
                                   encoding="utf-32", diagnostic=issue))
         return results
 
+    def _inlay_hint_key(self):
+        servers = []
+        for server in self.servers:
+            provider = (server.capabilities or {}).get("inlayHintProvider")
+            if provider is True or isinstance(provider, dict):
+                servers.append((server, server.inlay_refresh))
+        document = self.buffer.document
+        return document, document.change_count, tuple(servers)
+
+    def cancel_inlay_hints(self):
+        state, self.inlay_hints = self.inlay_hints, None
+        if state is not None:
+            for server, identifier in state.requests.items():
+                try:
+                    server.cancel_request(identifier)
+                except OSError:
+                    pass
+
+    def poll_inlay_hints(self, now):
+        key = self._inlay_hint_key()
+        if not key[2]:
+            self.cancel_inlay_hints()
+            return
+        state = self.inlay_hints
+        if state is None or state.key != key:
+            self.cancel_inlay_hints()
+            self.inlay_hints = InlayHints(key, now + 0.15)
+            return
+        if state.deadline is None or now < state.deadline:
+            return
+        state.deadline = None
+        document, _, servers = key
+        eof = len(document.rope)
+        for server, _ in servers:
+            params = {
+                "textDocument": {"uri": self.uri},
+                "range": {"start": {"line": 0, "character": 0},
+                          "end": protocol_position(document, eof, server.encoding)},
+            }
+            try:
+                state.requests[server] = server.request(
+                    "textDocument/inlayHint", params,
+                    lambda reply, server=server: self._receive_inlay_hints(state, server, reply),
+                    on_error=lambda _, server=server: self._receive_inlay_hints(state, server, None),
+                )
+            except OSError:
+                continue
+
+    def _receive_inlay_hints(self, state, server, response):
+        state.requests.pop(server, None)
+        if state is self.inlay_hints and state.key == self._inlay_hint_key() and isinstance(response, list):
+            state.rows[server] = inlay_hint_rows(state.key[0], response, server.encoding)
+
+    def inlay_hint_view(self, top, end):
+        state = self.inlay_hints
+        if state is None or not state.rows or state.key != self._inlay_hint_key():
+            return []
+        result = []
+        for row in range(top, end):
+            hints = dict.fromkeys(hint for server, _ in state.key[2] for hint in state.rows.get(server, {}).get(row, ()))
+            result.append(sorted(hints, key=lambda hint: hint[0]))
+        return result
+
     def schedule_completion(self, *, manual=False):
         editor = self.editor
-        if editor.recording_register or editor.playback is not None or editor.cursor_insert or editor.block_insert:
+        if (editor.recording_register or editor.playback is not None or editor.cursor_insert
+                or editor.block_insert or editor.snippet is not None):
             return
         if not self.servers:
             return
@@ -887,8 +1013,10 @@ class LanguageServices:
                 return
             try:
                 popup.choices = [
-                    Choice(label, lambda edits=edits: self.apply_insert_completion(edits, server.encoding))
-                    for label, edits in islice(self.completion_edits(position, result, server.encoding), 100)
+                    Choice(label, lambda edits=edits, snippet=snippet: self.apply_completion(
+                        edits, server.encoding, snippet=snippet,
+                    ))
+                    for label, edits, snippet in islice(self.completion_edits(position, result, server.encoding), 100)
                 ]
             except (ValueError, IndexError, TypeError, KeyError, AttributeError, OverflowError) as error:
                 failed(str(error))
@@ -1304,14 +1432,27 @@ class LanguageServices:
             else:
                 self.report("Choose an available item with :pick N")
             return
-        method, capability = {
-            "complete": ("completion", "completionProvider"),
-            "definition": ("definition", "definitionProvider"),
-            "format": ("formatting", "documentFormattingProvider"),
-            "fix": ("codeAction", "codeActionProvider"),
-        }[command]
+        goto = GOTO_REQUESTS.get(command)
+        selection = None
+        if command == "format-selection":
+            if self.editor.mode not in {"visual", "visual-line"}:
+                self.report("Select characters or lines to format")
+                return
+            selection = self.editor._code_action_bounds()
+        elif self.editor.mode != "normal":
+            self.report("Return to Normal mode to run this language command")
+            return
+        if goto is not None:
+            method, capability, _ = goto
+        else:
+            method, capability = {
+                "complete": ("completion", "completionProvider"),
+                "format": ("formatting", "documentFormattingProvider"),
+                "format-selection": ("rangeFormatting", "documentRangeFormattingProvider"),
+                "fix": ("codeAction", "codeActionProvider"),
+            }[command]
         servers = self.servers
-        if self.language == "python" and command in {"format", "fix"}:
+        if self.language == "python" and command in {"format", "format-selection", "fix"}:
             servers = sorted(servers, key=lambda server: server.name != "ruff")
         server = next((item for item in servers if (item.capabilities or {}).get(capability)), None)
         if server is None:
@@ -1324,10 +1465,14 @@ class LanguageServices:
             row, column = doc.coordinates(offset)
             offset = self.editor._horizontal(row, column, 1, insert=True)
         position = protocol_position(doc, offset, server.encoding)
-        if command in {"complete", "definition"}:
+        if command == "complete" or goto is not None:
             params["position"] = position
-        elif command == "format":
+        elif command in {"format", "format-selection"}:
             params["options"] = {"tabSize": LANGUAGES[self.language].tab_width, "insertSpaces": True}
+            if selection is not None:
+                start, end = selection
+                params["range"] = {"start": protocol_position(doc, start, server.encoding),
+                                   "end": protocol_position(doc, end, server.encoding)}
         else:
             row = position["line"]
             line = self.editor.document.line(row)
@@ -1339,13 +1484,25 @@ class LanguageServices:
             ]}
         revision = doc, doc.change_count
         activation = self.activation
+        mode, cursor = self.editor.mode, self.editor.cursor
+        if goto is not None:
+            self.goto_request += 1
+            self.choices = []
+        request = self.goto_request
 
         def complete_request(result):
             if self.editor.services is not self or self.activation != activation or self.editor.picker is not None:
                 return
+            if goto is not None and (request != self.goto_request or self.editor.cursor != cursor):
+                return
+            if command == "complete" and self.editor.cursor != cursor:
+                return
             current = self.editor.document
-            if revision != (current, current.change_count) or self.editor.mode != "normal":
+            if revision != (current, current.change_count) or self.editor.mode != mode:
                 self.report("Document changed; run the language command again")
+                return
+            if selection is not None and selection != self.editor._code_action_bounds():
+                self.report("Selection changed; run the language command again")
                 return
             try:
                 self.receive(command, server, position, result)
@@ -1373,27 +1530,44 @@ class LanguageServices:
 
     def receive(self, command, server, position, result):
         encoding = server.encoding
-        if command == "format":
+        if command in {"format", "format-selection"}:
             if result:
                 self.apply_edits(result, encoding, formatting=True)
             else:
                 self.report("No formatting changes")
-        elif command == "definition":
+        elif command in GOTO_REQUESTS:
             entries = result if isinstance(result, list) else [result] if result else []
             choices = []
             for item in entries:
-                uri = item.get("targetUri") or item["uri"]
-                span = item.get("targetSelectionRange") or item["range"]
-                choices.append(Choice(unquote(urlparse(uri).path),
-                                       lambda uri=uri, span=span: self.jump(uri, span, encoding, remember=True)))
+                if not isinstance(item, dict):
+                    continue
+                uri = item.get("targetUri") or item.get("uri")
+                span = item.get("targetSelectionRange") or item.get("range")
+                start = span.get("start") if isinstance(span, dict) else None
+                if (not isinstance(uri, str) or not isinstance(start, dict)
+                        or type(start.get("line")) is not int or type(start.get("character")) is not int):
+                    continue
+                try:
+                    path = file_uri_path(uri)
+                except ValueError:
+                    continue
+                choices.append(Choice(f"{path}:{start['line'] + 1}",
+                                      lambda uri=uri, span=span: self.jump(uri, span, encoding, remember=True)))
             if len(choices) == 1:
                 choices[0].apply()
             else:
-                self.offer(choices, "Definition not found")
+                self.offer(choices, GOTO_REQUESTS[command][2])
         elif command == "complete":
+            context = self.cursor_context()
+
+            def apply(edits, snippet):
+                if self.cursor_context() != context:
+                    raise ValueError("Document or cursor changed; run :complete again")
+                self.apply_completion(edits, encoding, snippet=snippet)
+
             self.offer([
-                Choice(label, lambda edits=edits: self.apply_edits(edits, encoding))
-                for label, edits in self.completion_edits(position, result, encoding)
+                Choice(label, lambda edits=edits, snippet=snippet: apply(edits, snippet))
+                for label, edits, snippet in self.completion_edits(position, result, encoding)
             ], "No completions")
         else:
             choices = []
@@ -1406,6 +1580,7 @@ class LanguageServices:
 
     def completion_edits(self, position, result, encoding):
         entries = result.get("items", []) if isinstance(result, dict) else result or []
+        defaults = (result.get("itemDefaults") or {}) if isinstance(result, dict) else {}
         doc = self.editor.document
         offset = document_offset(doc, position, encoding)
         row, column = doc.coordinates(offset)
@@ -1416,12 +1591,15 @@ class LanguageServices:
             "start": protocol_position(doc, doc.offset(row, start), encoding),
             "end": protocol_position(doc, doc.offset(row, end), encoding),
         }
+        edit_range = defaults.get("editRange") or default_range
         for item in entries:
-            if item.get("insertTextFormat") == 2:
-                continue
-            edit = item.get("textEdit") or {"range": default_range, "newText": item.get("insertText", item["label"])}
+            edit = item.get("textEdit") or {
+                "range": edit_range.get("replace", edit_range),
+                "newText": item.get("textEditText", item.get("insertText", item["label"])),
+            }
             edit = {"range": edit.get("range") or edit.get("replace"), "newText": edit["newText"]}
-            yield item["label"], [edit, *item.get("additionalTextEdits", [])]
+            snippet = item.get("insertTextFormat", defaults.get("insertTextFormat")) == 2
+            yield item["label"], [edit, *item.get("additionalTextEdits", [])], snippet
 
     def jump(self, uri, span, encoding, *, remember=False):
         self.editor._jump_location(file_uri_path(uri), span["start"], encoding, remember=remember)
@@ -1456,19 +1634,46 @@ class LanguageServices:
             changes.append((start, end, text))
         return changes
 
-    def apply_insert_completion(self, edits, encoding):
+    def apply_completion(self, edits, encoding, *, snippet):
+        inserting = self.editor.mode == "insert"
+        if not inserting and not snippet:
+            self.apply_edits(edits, encoding)
+            return
         changes = self.edit_changes(edits, encoding)
         start, end, text = changes[0]
         cursor = self.editor.cursor
-        if not start <= cursor <= end:
+        if inserting and not start <= cursor <= end:
             raise ValueError("Completion does not cover the insertion point")
-        self.editor._apply_insert_completion(changes, primary=(start - cursor, end - cursor, text))
+        if snippet:
+            document = self.editor.document
+            row, column = document.coordinates(cursor)
+            line = document.line(row)
+            path = self.buffer.path_key
+            variables = {
+                "TM_FILENAME": path.name,
+                "TM_FILENAME_BASE": path.stem,
+                "TM_DIRECTORY": str(path.parent),
+                "TM_FILEPATH": str(path),
+                "TM_LINE_INDEX": str(row),
+                "TM_LINE_NUMBER": str(row + 1),
+                "TM_CURRENT_LINE": line,
+                "TM_CURRENT_WORD": re.search(r"\w*$", line[:column])[0] + re.match(r"\w*", line[column:])[0],
+                "TM_SELECTED_TEXT": "",
+            }
+            text, tabs = expand_snippet(text, variables)
+            changes[0] = start, end, text
+            self.editor._insert_snippet(changes, tabs)
+        else:
+            self.editor._apply_insert_changes(changes, primary=(start - cursor, end - cursor, text))
         if self.documentation is not None and self.documentation.kind == "signature":
             self.schedule_documentation("signature", keep_pages=True)
 
     def apply_edits(self, edits, encoding, *, formatting=False):
         changes = self.edit_changes(edits, encoding, formatting=formatting)
         doc = self.editor.document
+        if self.editor.visual_anchor is not None:
+            checked_changes(doc, changes)
+            self.editor._visual_exit(None)
         cursor = self.editor.cursor
         self.editor.cursor = self.editor._normal_position(apply_changes(doc, changes, cursor))
         doc.commit(self.editor.cursor)

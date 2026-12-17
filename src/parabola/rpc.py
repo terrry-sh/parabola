@@ -28,9 +28,22 @@ def dispatch(editor, request):
           and arguments[0] >= 0 and 1 <= arguments[1] <= 500
           and (len(arguments) == 2 or arguments[2] >= 0)):
         result = editor.view(*arguments)
+    elif method == "parabola.panes" and arguments == []:
+        result = editor.pane_layout()
+    elif (method == "parabola.pane_view" and isinstance(arguments, list) and len(arguments) == 3
+          and all(type(argument) is int for argument in arguments)
+          and arguments[1] >= 0 and 1 <= arguments[2] <= 500):
+        try:
+            result = editor.view_pane(*arguments)
+        except KeyError:
+            error = "No such window"
     elif (method == "parabola.key" and isinstance(arguments, list) and len(arguments) == 1
           and isinstance(arguments[0], str) and 0 < len(arguments[0]) <= 32):
         editor.feed(arguments[0])
+        result = {"closed": editor.closed}
+    elif (method == "parabola.paste" and isinstance(arguments, list) and len(arguments) == 1
+          and isinstance(arguments[0], str)):
+        editor.paste(arguments[0])
         result = {"closed": editor.closed}
     else:
         error = "Unknown method or invalid parameters"
@@ -124,5 +137,14 @@ class RemoteEditor:
             return self.call("parabola.view", top, height, changes_top)
         return self.call("parabola.view", top, height)
 
+    def pane_layout(self):
+        return self.call("parabola.panes")
+
+    def view_pane(self, number, top, height):
+        return self.call("parabola.pane_view", number, top, height)
+
     def feed(self, key):
         self.closed = self.call("parabola.key", key)["closed"]
+
+    def paste(self, text):
+        self.closed = self.call("parabola.paste", text)["closed"]

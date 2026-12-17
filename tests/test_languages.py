@@ -1,4 +1,5 @@
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 import pytest
 
@@ -420,6 +421,63 @@ def test_signature_help_discards_stale_replies_and_cycles_utf16_parameter_spans(
         editor.close()
 
 
+def test_inlay_hints_follow_lsp_positions_without_editing_the_buffer(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    text = 'call("😀", value)\r\nend'
+    path.write_bytes(text.encode())
+    editor = Editor(Document.open(path), Config(language_servers={"python": ("ty",)}), enable_languages=True)
+    try:
+        server = editor.services.servers[0]
+        wait_for(editor, lambda: server.capabilities is not None)
+        monkeypatch.setitem(server.capabilities, "inlayHintProvider", {})
+        monkeypatch.setattr(server, "encoding", "utf-16")
+        requests = []
+
+        def request(method, params, callback, *, on_error=None):
+            assert method == "textDocument/inlayHint"
+            requests.append((params, callback))
+            return -len(requests)
+
+        monkeypatch.setattr(server, "request", request)
+        assert editor.view(0, 2)["inlay_hints"] == []
+        assert not requests
+        editor.execute("inlay-hints")
+        wait_for(editor, lambda: len(requests) == 1)
+        params, receive = requests[0]
+        assert params["range"] == {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 3}}
+
+        editor.cursor = editor.document.offset(0, 10)
+        for key in "viw":
+            editor.feed(key)
+        before = editor.view(0, 2)
+        hints = [
+            {"position": {"line": 0, "character": 11}, "label": [{"value": "name"}, {"value": "="}],
+             "kind": 2, "paddingRight": True, "textEdits": [{"newText": "ignored"}]},
+            {"position": {"line": 1, "character": 3}, "label": ": str", "kind": 1, "paddingLeft": True},
+            {"position": {"line": 0, "character": 7}, "label": "inside a surrogate pair"},
+            {"position": {"line": 0, "character": 999}, "label": "outside the line"},
+        ]
+        receive(hints)
+        after = editor.view(0, 2)
+        assert after["inlay_hints"] == [[(10, "name= ", "parameter")], [(3, " : str", "type")]]
+        assert {**after, "inlay_hints": []} == before
+        assert editor.document.text == text
+        assert not editor.document.dirty
+        editor.feed("d")
+        assert editor.document.text == 'call("😀", )\r\nend'
+        assert editor.register.text == "value"
+        receive(hints)
+        assert editor.view(0, 2)["inlay_hints"] == []
+        wait_for(editor, lambda: len(requests) == 2)
+        editor.execute("inlay-hints")
+        requests[1][1](hints)
+        assert editor.view(0, 2)["inlay_hints"] == []
+        editor.feed("u")
+        assert editor.document.text == text
+    finally:
+        editor.close()
+
+
 def test_ty_insert_completion_applies_as_part_of_the_insert(tmp_path):
     path = tmp_path / "example.py"
     path.write_text('value: str = "hello"\nvalue.\nvalue.\n')
@@ -445,6 +503,106 @@ def test_ty_insert_completion_applies_as_part_of_the_insert(tmp_path):
         assert editor.document.line(2) == "value."
         editor.feed("u")
         assert editor.document.line(1) == "value."
+    finally:
+        editor.close()
+
+
+def test_snippet_completion_navigates_and_undoes_import_and_placeholders_together(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    initial = 'header\r\nvalue = "😀"; w'
+    path.write_bytes(initial.encode())
+    editor = Editor(Document.open(path), Config(language_servers={"python": ("ty",)}), enable_languages=True)
+    try:
+        server = editor.services.servers[0]
+        wait_for(editor, lambda: (server.capabilities or {}).get("completionProvider"))
+        monkeypatch.setattr(server, "encoding", "utf-16")
+        requests = []
+
+        def request(method, params, callback, *, on_error=None):
+            assert method == "textDocument/completion"
+            requests.append((params, callback))
+
+        monkeypatch.setattr(server, "request", request)
+        for key in ("G", "A", "r", "<C-n>"):
+            editor.feed(key)
+        wait_for(editor, lambda: len(requests) == 1)
+        params, receive = requests[0]
+        end = params["position"]
+        assert end == {"line": 1, "character": len('value = "😀"; wr'.encode("utf-16-le")) // 2}
+        start = {**end, "character": end["character"] - 2}
+        opening = {"line": 0, "character": 0}
+        receive({
+            "itemDefaults": {"insertTextFormat": 2, "editRange": {"start": start, "end": end}},
+            "items": [{
+                "label": "wrap",
+                "textEditText": "wrap(${2|none,some|}, ${1:name}, $1)$0",
+                "additionalTextEdits": [{
+                    "range": {"start": opening, "end": opening}, "newText": "import helper\n",
+                }],
+            }],
+        })
+        editor.feed("<CR>")
+        line = 'value = "😀"; wrap(none, name, name)'
+        state = editor.view(2, 1)
+        assert state["lines"] == [line]
+        assert state["mode"] == "insert"
+        assert state["selection"]["spans"] == [[line.index("name"), line.index("name") + 4]]
+        editor.feed("<Tab>")
+        assert editor.cursor == editor.document.offset(2, line.index("none"))
+        editor.feed("<S-Tab>")
+        editor.paste("first")
+        for key in ("<Tab>", "Z", "<Tab>"):
+            editor.feed(key)
+        edited = 'import helper\r\nheader\r\nvalue = "😀"; wrap(Z, first, first)'
+        assert editor.document.text == edited
+        assert editor.cursor == len(edited)
+        assert editor.view(2, 1)["selection"] is None
+        editor.feed("<Esc>")
+        assert len(editor.document.undo_stack) == 1
+        editor.feed("u")
+        assert editor.document.text == initial
+        editor.feed("<C-r>")
+        assert editor.document.text == edited
+    finally:
+        editor.close()
+
+
+def test_ex_completion_snippet_handles_nested_and_touching_tabstops(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("st")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ("ty",)}), enable_languages=True)
+    try:
+        server = editor.services.servers[0]
+        wait_for(editor, lambda: (server.capabilities or {}).get("completionProvider"))
+
+        def request(method, params, callback, *, on_error=None):
+            assert method == "textDocument/completion"
+            callback([{
+                "label": "example", "insertTextFormat": 2,
+                "insertText": (
+                    r"\$ ${2/(.*)/${1:/upcase}/} ${1:outer ${2:inner}} $1 "
+                    r"${3:other ${2/(.*)/${1:/upcase}/}} $3 ${4|x\,y,z|} ${5}${6} ${7/(.*)/${1:-static}/}$0!"
+                ),
+            }])
+
+        monkeypatch.setattr(server, "request", request)
+        editor.execute("complete")
+        editor.execute("pick 1")
+        assert editor.document.text == "$ INNER outer inner outer inner other INNER other INNER x,y  static!"
+        for key in ("<Tab>", "ß"):
+            editor.feed(key)
+        assert editor.document.text == "$ SS outer ß outer ß other SS other SS x,y  static!"
+        for key in ("<Left>", "y", "<Tab>", "<Tab>", "<Tab>", "Q", "<Tab>", "R", "<Tab>"):
+            editor.feed(key)
+        edited = "$ YSS outer yß outer yß other YSS other YSS x,y QR static!"
+        assert editor.document.text == edited
+        assert editor.cursor == len(editor.document.text) - 1
+        editor.feed("<Esc>")
+        assert len(editor.document.undo_stack) == 1
+        editor.feed("u")
+        assert editor.document.text == "st"
+        editor.feed("<C-r>")
+        assert editor.document.text == edited
     finally:
         editor.close()
 
@@ -498,6 +656,83 @@ def test_external_server_override_reports_missing_server(tmp_path):
         editor.close()
 
 
+def test_goto_commands_use_capabilities_and_ignore_stale_replies(tmp_path):
+    path = tmp_path / "example.py"
+    path.write_text("é + source\nimplementation\n")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ()}), enable_languages=True)
+    requests = []
+    server = SimpleNamespace(
+        capabilities={"declarationProvider": True, "typeDefinitionProvider": True, "implementationProvider": True},
+        encoding="utf-8", name="test-lsp", sync=lambda *args: None,
+        request=lambda method, params, receive: requests.append((method, params, receive)),
+    )
+    editor.services.servers.append(server)
+    try:
+        editor.cursor = editor.document.line(0).index("source")
+        for key in "gDgygi":
+            editor.feed(key)
+        assert [method for method, _, _ in requests] == [
+            "textDocument/declaration", "textDocument/typeDefinition", "textDocument/implementation",
+        ]
+        assert all(params["position"] == {"line": 0, "character": 5} for _, params, _ in requests)
+        target = {"line": 1, "character": 0}
+        response = {"targetUri": path.as_uri(), "targetSelectionRange": {"start": target, "end": target}}
+        requests[0][2](response)
+        assert editor.document.coordinates(editor.cursor) == (0, 4)
+        requests[-1][2](response)
+        assert editor.document.coordinates(editor.cursor) == (1, 0)
+        editor.feed("<C-o>")
+        assert editor.document.coordinates(editor.cursor) == (0, 4)
+    finally:
+        editor.close()
+
+
+def test_visual_range_formatting_uses_server_coordinates_and_is_undoable(tmp_path):
+    path = tmp_path / "example.py"
+    path.write_text("é🙂 x= 1\nunselected= 2")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ()}), enable_languages=True)
+    requests = []
+    server = SimpleNamespace(
+        capabilities={"documentRangeFormattingProvider": True}, encoding="utf-16", name="test-lsp",
+        sync=lambda *args: None, request=lambda method, params, receive: requests.append((method, params, receive)),
+    )
+    editor.services.servers.append(server)
+    try:
+        for key in "3lv$=":
+            editor.feed(key)
+        method, params, receive = requests[0]
+        assert method == "textDocument/rangeFormatting"
+        assert params["range"] == {"start": {"line": 0, "character": 4}, "end": {"line": 1, "character": 0}}
+        edit = {"range": {"start": params["range"]["start"], "end": {"line": 0, "character": 8}},
+                "newText": "x = 1"}
+        receive([edit])
+        assert editor.mode == "normal"
+        assert editor.document.text == "é🙂 x = 1\nunselected= 2"
+        editor.feed("u")
+        assert editor.document.text == "é🙂 x= 1\nunselected= 2"
+    finally:
+        editor.close()
+
+
+def test_diagnostic_navigation_skips_duplicate_and_end_of_line_positions(tmp_path, monkeypatch):
+    path = tmp_path / "example.py"
+    path.write_text("first\nsecond\nlast")
+    editor = Editor(Document.open(path), Config(language_servers={"python": ()}), enable_languages=True)
+    try:
+        positions = [5, 5, 6, 13]
+        monkeypatch.setattr(editor.services, "current_diagnostics",
+                            lambda: [SimpleNamespace(start=start) for start in positions])
+        for key in "]d]d":
+            editor.feed(key)
+        assert editor.cursor == 6
+        for key in "]D":
+            editor.feed(key)
+        assert editor.cursor == 13
+        editor.feed("<C-o>")
+        assert editor.cursor == 6
+    finally:
+        editor.close()
+
 def test_cross_file_definition_preserves_unsaved_source_buffer(tmp_path):
     source = tmp_path / "example.py"
     target = tmp_path / "helpers.py"
@@ -548,7 +783,7 @@ def test_ty_symbol_and_reference_pickers_use_the_active_workspace(tmp_path):
     editor = Editor(Document.open(source), enable_languages=True, root=tmp_path)
     try:
         editor.open_path(target)
-        for key in ["G", "o", *"def unsaved_name():", "<CR>", *"pass", "<Esc>"]:
+        for key in ["G", "o", "<C-d>", *"def unsaved_name():", "<CR>", *"pass", "<Esc>"]:
             editor.feed(key)
         editor.execute("b#")
         for key in ["G", "c", "c", *'"🌍"; finish() # unsaved reference', "<Esc>", "0"]:

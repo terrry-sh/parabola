@@ -827,10 +827,10 @@
   },
   "vimlet-0.2.1:198": {
     "cursor": 2,
-    "register": "de",
+    "register": "def g",
     "register_type": "v",
     "mode": "n",
-    "text": "c f ghi"
+    "text": "c hi"
   },
   "vimlet-0.2.1:199": {
     "cursor": 0,
@@ -980,9 +980,9 @@
     "cursor": 2
   },
   "vimlet-0.2.1:230": {
-    "text": "aXbabc Xdef",
+    "text": "aXbabc aXbdef",
     "mode": "n",
-    "cursor": 7,
+    "cursor": 8,
     "register": "",
     "register_type": ""
   },
@@ -1268,8 +1268,8 @@
   },
   "vimlet-0.2.1:285": {
     "mode": "n",
-    "cursor": 7,
-    "text": "abc af\ni jkl\nmno pqr\nstu vwx\nyz",
+    "cursor": 8,
+    "text": "abc af\ndei jkl\nmno pqr\nstu vwx\nyz",
     "register": "gh",
     "register_type": "v"
   },
@@ -1278,7 +1278,7 @@
     "register": "mno pqr\n",
     "cursor": 16,
     "register_type": "V",
-    "text": "abc def\nabc def\nstu vwx\nyz"
+    "text": "abc def\nabc def\nghi jkl\nstu vwx\nyz"
   },
   "vimlet-0.2.1:287": {
     "mode": "n",
@@ -1798,25 +1798,25 @@
     "register": ""
   },
   "vimlet-0.2.1:357": {
-    "text": "b\n456",
+    "text": "b\n3456",
     "cursor": 2,
-    "register": "123",
+    "register": "12",
     "register_type": "v",
     "mode": "n"
   },
   "vimlet-0.2.1:358": {
     "cursor": 1,
     "mode": "n",
-    "text": "\nxyz",
-    "register": "界",
+    "text": "\nyz",
+    "register": "界x",
     "register_type": "v"
   },
   "vimlet-0.2.1:359": {
     "cursor": 2,
-    "register": "123",
+    "register": "a界",
     "register_type": "v",
     "mode": "n",
-    "text": "b\n456"
+    "text": "b\n123456"
   },
   "vimlet-0.2.1:360": {
     "text": "b\n3456",
@@ -1834,9 +1834,9 @@
   },
   "vimlet-0.2.1:362": {
     "mode": "n",
-    "register": "12345678",
+    "register": "12",
     "cursor": 2,
-    "text": "b\n90",
+    "text": "b\n34567890",
     "register_type": "v"
   },
   "vimlet-0.2.1:363": {
@@ -1848,9 +1848,9 @@
   },
   "vimlet-0.2.1:364": {
     "register_type": "v",
-    "text": "b\n3456",
+    "text": "b\n23456",
     "mode": "n",
-    "register": "cd\n12",
+    "register": "cd\n1",
     "cursor": 2
   },
   "vimlet-0.2.1:365": {

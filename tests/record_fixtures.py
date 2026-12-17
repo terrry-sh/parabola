@@ -8,8 +8,7 @@ from time import monotonic, sleep
 import pynvim
 from fixture_data import FIXTURES, SUITES, case_id
 
-VERSION = "NVIM v0.12.7"
-MULTICURSOR_VERSION = json.loads((FIXTURES / "neovim-multicursor-pin.json").read_text(encoding="utf-8"))["version"]
+VERSION = json.loads((FIXTURES / "neovim-pin.json").read_text(encoding="utf-8"))["version"]
 
 SETUP = """
 local lines, row, column = ...
@@ -95,7 +94,6 @@ def observe(executable, case, *, multicursor=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nvim", default="nvim")
-    parser.add_argument("--nvim-multicursor", help="include the multicursor suite using this pinned development build")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--suite", choices=[*SUITES, "all"], default="all")
     parser.add_argument("--vimlet", help="compare the original base probes with Vimlet's built trace example")
@@ -103,23 +101,14 @@ def main():
     if args.vimlet and args.suite not in {"base", "all"}:
         parser.error("--vimlet compares the original base probes; use --suite base or all")
     selected = list(SUITES) if args.suite == "all" else [args.suite]
-    if args.suite == "all" and not args.nvim_multicursor:
-        selected.remove("multicursor")
-    executables = {}
-    for suite in selected:
-        multicursor = suite == "multicursor"
-        executable = (args.nvim_multicursor or args.nvim) if multicursor else args.nvim
-        expected_version = MULTICURSOR_VERSION if multicursor else VERSION
-        executables[suite] = executable, expected_version
-        version = subprocess.check_output([executable, "--version"], text=True).splitlines()[0]
-        if version != expected_version:
-            parser.error(f"{suite}: expected {expected_version}, got {version}")
+    version = subprocess.check_output([args.nvim, "--version"], text=True).splitlines()[0]
+    if version != VERSION:
+        parser.error(f"expected {VERSION}, got {version}")
     probes, probe_results = [], {}
     for suite in selected:
-        executable, version = executables[suite]
         input_name, output_name = SUITES[suite]
         cases = json.loads((FIXTURES / input_name).read_text(encoding="utf-8"))
-        results = {case_id(case): observe(executable, case, multicursor=suite == "multicursor") for case in cases}
+        results = {case_id(case): observe(args.nvim, case, multicursor=suite == "multicursor") for case in cases}
         if len(results) != len(cases):
             raise SystemExit(f"{input_name} contains duplicate case IDs")
         output = FIXTURES / output_name

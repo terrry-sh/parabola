@@ -284,25 +284,25 @@
     "register": "abcd\n x\n",
     "register_type": "V",
     "text": "abcd\n x\n12345",
-    "cursor": 5
+    "cursor": 3
   },
-  "visual linewise change redo restores the last affected row": {
+  "visual linewise change redo returns to the changed line": {
     "mode": "n",
     "text": "x\n12345",
     "register": "abcd\n x\n",
-    "cursor": 2,
+    "cursor": 0,
     "register_type": "V"
   },
   "visual linewise delete and undo": {
-    "cursor": 0,
+    "cursor": 3,
     "text": "abcd\n x\n12345",
     "register": "abcd\n x\n",
     "register_type": "V",
     "mode": "n"
   },
-  "visual linewise delete redo starts at column zero": {
+  "visual linewise delete redo restores the column": {
     "register_type": "V",
-    "cursor": 0,
+    "cursor": 3,
     "text": "12345",
     "mode": "n",
     "register": "abcd\n x\n"
@@ -383,7 +383,7 @@
   "dot preserves a visual P source register": {
     "register": "a",
     "register_type": "v",
-    "text": "abc afhi",
+    "text": "abc afahi",
     "cursor": 6,
     "mode": "n"
   },
@@ -401,18 +401,18 @@
     "mode": "n",
     "register": "123456\n"
   },
-  "dot repeats the last insert segment after an arrow": {
+  "dot replays the whole Insert session including the arrow": {
     "register_type": "",
     "mode": "n",
-    "cursor": 8,
-    "text": "XZYabc\ndZef\nghi",
+    "cursor": 9,
+    "text": "XZYabc\ndXZYef\nghi",
     "register": ""
   },
-  "leaving insert after an arrow keeps the preceding repeat": {
+  "dot repeats an Insert session that ends with an arrow": {
     "register_type": "",
     "mode": "n",
     "text": "XYabc\nXYdef\nghi",
-    "cursor": 7,
+    "cursor": 6,
     "register": ""
   },
   "dot keeps the change through undo": {
@@ -478,8 +478,8 @@
     "cursor": 0,
     "mode": "n"
   },
-  "block append redo returns to the insertion column": {
-    "cursor": 2,
+  "block append redo returns to the start of the selection": {
+    "cursor": 0,
     "mode": "n",
     "register": "",
     "register_type": "",
@@ -568,10 +568,10 @@
     "text": "alpha beta gamma",
     "register": "beta",
     "register_type": "v",
-    "cursor": 6
+    "cursor": 7
   },
-  "delete with a word object undoes to the object start": {
-    "cursor": 6,
+  "delete with a word object undoes to the original cursor": {
+    "cursor": 7,
     "text": "alpha beta gamma",
     "register": "beta",
     "register_type": "v",

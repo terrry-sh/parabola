@@ -16,6 +16,7 @@ class LanguageDefaults:
     comment: str
     servers: tuple[str, ...]
     query: str
+    block_comment: tuple[str, str] | None = None
 
 
 LANGUAGES = {
@@ -27,10 +28,12 @@ LANGUAGES = {
         '[(line_comment) (block_comment)] @comment [(string_literal) (raw_string_literal)] @string '
         '[(integer_literal) (float_literal)] @number ["fn" "let" "pub" "struct" "enum" '
         '"impl" "use" "match" "return"] @keyword',
+        block_comment=("/*", "*/"),
     ),
     "markdown": LanguageDefaults(
         (".md", ".markdown"), 4, "", ("marksman",),
         '[(atx_heading) (setext_heading)] @keyword (fenced_code_block) @string',
+        block_comment=("<!--", "-->"),
     ),
     "yaml": LanguageDefaults(
         (".yaml", ".yml"), 2, "#", ("yaml-language-server",),
@@ -82,16 +85,36 @@ def resolve_server(name, configured):
     return (executable, *command[1:]) if executable else None
 
 
-class Highlighting:
+class SyntaxTree:
+    """Cache the Tree-sitter parse of a live document for the Python bindings."""
+
     def __init__(self, name):
+        self.name = name
+        grammar = import_module("tree_sitter_" + name)
+        self.language = Language(grammar.language())
+        self.parser = Parser(self.language)
+        self.revision = None
+        self.tree = None
+
+    def parse(self, document):
+        revision = document, document.change_count
+        if revision != self.revision:
+            source = document.text.encode()
+            if self.name == "markdown" and not source.endswith(b"\n"):
+                source += b"\n"
+            self.tree = self.parser.parse(source)
+            self.revision = revision
+        return self.tree
+
+
+class Highlighting:
+    def __init__(self, name, *, syntax=None):
         self.name = name
         self.revision = None
         if name == "python":
             return
-        grammar = import_module("tree_sitter_" + name)
-        language = Language(grammar.language())
-        self.parser = Parser(language)
-        self.query = Query(language, LANGUAGES[name].query)
+        self.syntax = syntax if syntax is not None else SyntaxTree(name)
+        self.query = Query(self.syntax.language, LANGUAGES[name].query)
         self.spans = {}
 
     def visible(self, document, top, end):
@@ -102,13 +125,10 @@ class Highlighting:
                               for row in document.rope.python_highlights(top, end)]
                 self.revision = revision
             return self.spans
-        revision = document.change_count
+        revision = document, document.change_count
         if revision != self.revision:
             self.spans = {}
-            source = document.text.encode()
-            if self.name == "markdown" and not source.endswith(b"\n"):
-                source += b"\n"
-            tree = self.parser.parse(source)
+            tree = self.syntax.parse(document)
             cursor = QueryCursor(self.query)
             line_byte_lengths = {}
             for style, nodes in cursor.captures(tree.root_node).items():
