@@ -7,7 +7,8 @@ from .document import Document, character_column
 from .languages import LANGUAGES, Highlighting
 
 LANGUAGE_ALIASES = {"py": "python", "py3": "python", "python3": "python", "rs": "rust",
-                    "yml": "yaml", "md": "markdown"}
+                    "yml": "yaml", "md": "markdown", "js": "javascript", "ts": "typescript",
+                    "sh": "bash", "shell": "bash", "rb": "ruby", "c++": "cpp"}
 
 
 @dataclass

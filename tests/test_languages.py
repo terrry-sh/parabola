@@ -12,6 +12,19 @@ from parabola.lsp import Diagnostic
 
 
 @pytest.mark.parametrize(("file", "text", "language", "kind"), [
+    ("file.js", "const x = 2;", "javascript", "keyword"),
+    ("file.jsx", "const x = <Hello></Hello>;", "jsx", "type"),
+    ("file.ts", "const x: number = 2;", "typescript", "type"),
+    ("file.tsx", "const x = <Hello />;", "tsx", "type"),
+    ("file.css", ".box { color: #abc; }", "css", "literal"),
+    ("file.go", "package main", "go", "keyword"),
+    ("script", "#!/usr/bin/env bash", "bash", "comment"),
+    ("file.c", "int main() {}", "c", "function"),
+    ("file.cpp", "class Widget {};", "cpp", "keyword"),
+    ("file.java", "class Main {}", "java", "keyword"),
+    ("file.lua", "local n = 10", "lua", "number"),
+    ("Gemfile", 'gem "rails"', "ruby", "string"),
+    ("file.php", "<?php echo 42;", "php", "number"),
     ("file.py", 'print("界")', "python", "string"),
     ("file.rs", "fn main() {}", "rust", "keyword"),
     ("file.md", "# Heading", "markdown", "keyword"),
@@ -1368,5 +1381,66 @@ def test_python_save_hooks_are_independent(tmp_path, hook, expected):
         editor.feed("u")
         assert editor.document.text == original.rstrip("\n")
         assert editor.document.dirty
+    finally:
+        editor.close()
+
+
+def test_project_languages_apply_to_buffers_and_split_views_only_under_root(tmp_path):
+    root = tmp_path / "app"
+    (root / ".parabola").mkdir(parents=True)
+    (root / ".parabola" / "languages.toml").write_text(
+        '[language.typescript]\nextensions = ["custom", "js"]\nfilenames = ["Build"]\n'
+        'tab-width = 6\nindent-style = 3\ncomment-token = "///"\nservers = []\n'
+        '[language.javascript]\ntab-width = 5\n'
+    )
+    config = Config(language_servers={"javascript": (), "typescript": ("missing",)})
+    editor = Editor(Document("let x: number = 5", path=root / "main.js"), config, root=root, enable_languages=True)
+    try:
+        assert editor.language == "typescript"
+        assert editor.services.missing == []
+        assert (editor.tab_width, editor.indent_style) == (6, 3)
+        assert [7, 13, "type"] in editor.view(0, 1)["highlights"][0]
+        for key in "gcc>>":
+            editor.feed(key)
+        assert editor.document.text == "   /// let x: number = 5"
+        editor.execute("vsplit")
+        editor.open_path(tmp_path / "other.js")
+        assert editor.language == "javascript"
+        assert (editor.tab_width, editor.indent_style) == (2, 2)
+        inactive = editor.view_pane(1, 0, 1)
+        assert (inactive["language"], inactive["tab_width"], inactive["indent_width"]) == ("typescript", 6, 3)
+        for filename in ("Build", "m.CUSTOM"):
+            editor.open_path(root / filename)
+            assert editor.language == "typescript"
+        editor.open_path(root / "script.mjs")
+        assert (editor.language, editor.tab_width) == ("javascript", 5)
+        editor.open_path(tmp_path / "external.ts")
+        assert editor.services.missing == ["missing"]
+    finally:
+        editor.close()
+
+
+@pytest.mark.parametrize("setting", ['servers = ["unknown"]', 'tab-width = 0', 'indent-style = false',
+                                     'extensions = ["js", ".js"]', 'command = ["ignored"]'])
+def test_project_language_settings_validate_before_starting_services(tmp_path, setting):
+    (tmp_path / ".parabola").mkdir()
+    (tmp_path / ".parabola/languages.toml").write_text(f"[language.javascript]\n{setting}\n")
+    with pytest.raises(ValueError, match="language.javascript"):
+        Editor(root=tmp_path, enable_languages=True)
+
+
+def test_java_comments_and_structural_selection_follow_live_edits(tmp_path):
+    doc = Document("class A {\n  int n;\n}", path=tmp_path / "A.java")
+    editor = Editor(doc, Config(language_servers={"java": ()}), enable_languages=True)
+    try:
+        for key in "jgccgg];":
+            editor.feed(key)
+        assert editor.view(0, 3)["cursor"] == [1, 2]
+        assert editor.view(0, 3)["highlights"][1] == [[2, 11, "comment"]]
+        editor.execute("tree-sitter-scopes")
+        assert "line_comment" in editor.status
+        for key in "mo":
+            editor.feed(key)
+        assert editor.view(0, 3)["selection"]["spans"][1] == [2, 11]
     finally:
         editor.close()

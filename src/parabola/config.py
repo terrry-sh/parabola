@@ -5,6 +5,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from wcwidth import wcwidth
+
 from .input import (
     DEFAULT_LEADER,
     KEYMAP_MODES,
@@ -18,6 +20,84 @@ from .theme import theme_name
 
 def config_directory():
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "parabola"
+
+
+GUTTERS = {"line-numbers", "diagnostics", "diff", "spacer"}
+STATUS_FIELDS = {
+    "mode", "recording", "selections", "buffer", "file-name", "file-base-name", "file-modification-indicator",
+    "position", "diagnostics", "file-type", "file-encoding", "file-line-ending", "total-line-numbers",
+    "position-percentage", "separator",
+}
+WHITESPACE = {"space": "·", "tab": "→", "tabpad": " ", "newline": "↵", "nbsp": "⍽"}
+
+
+def _layout(items, choices, name):
+    if not isinstance(items, list) or any(not isinstance(item, str) or item not in choices for item in items):
+        raise ValueError(f"{name} must be a list of {', '.join(sorted(choices))}")
+    return items
+
+
+def _display_options(options):
+    result = {}
+    numbering = options.get("line-number", "absolute")
+    if numbering not in ("absolute", "relative"):
+        raise ValueError("editor.line-number must be absolute or relative")
+    result["line-number"] = numbering
+    if "gutters" in options:
+        gutters = options["gutters"]
+        if isinstance(gutters, dict):
+            gutters = gutters.get("layout")
+        result["gutters"] = _layout(gutters, GUTTERS, "editor.gutters")
+    elif "line-number" in options:
+        result["gutters"] = ["line-numbers", "spacer", "diff"]
+
+    guides = options.get("indent-guides", {})
+    if isinstance(guides, bool):
+        guides = {"render": guides}
+    if not isinstance(guides, dict) or not isinstance(guides.get("render", False), bool):
+        raise TypeError("editor.indent-guides.render must be true or false")
+    if guides.keys() - {"render", "skip-levels", "character"}:
+        raise ValueError("Unknown editor.indent-guides setting")
+    skip = guides.get("skip-levels", 0)
+    if type(skip) is not int or skip < 0:
+        raise ValueError("editor.indent-guides.skip-levels must be a nonnegative integer")
+    guide = guides.get("character", "│")
+    if guides.get("render"):
+        result["guide"] = guide
+        result["skip-levels"] = skip
+
+    whitespace = options.get("whitespace", {})
+    if isinstance(whitespace, str):
+        whitespace = {"render": whitespace}
+    if not isinstance(whitespace, dict):
+        raise TypeError("editor.whitespace must be a table or a render mode")
+    if whitespace.keys() - {"render", "characters"}:
+        raise ValueError("Unknown editor.whitespace setting")
+    render = whitespace.get("render", "none")
+    kinds = WHITESPACE.keys() - {"tabpad"}
+    if isinstance(render, str):
+        render = dict.fromkeys(kinds, render)
+    if (not isinstance(render, dict) or render.keys() - kinds
+            or any(mode not in ("all", "none", "trailing") for mode in render.values())):
+        raise ValueError("editor.whitespace.render expects all, none, or trailing per whitespace type")
+    chars = whitespace.get("characters", {})
+    if not isinstance(chars, dict) or chars.keys() - WHITESPACE.keys():
+        raise ValueError("Unknown editor.whitespace.characters setting")
+    for char in [guide, *chars.values()]:
+        if not isinstance(char, str) or len(char) != 1 or not char.isprintable() or wcwidth(char) != 1:
+            raise ValueError("Whitespace and indent guide characters must occupy one display cell")
+    if any(mode != "none" for mode in render.values()):
+        result["whitespace"] = render
+        result["characters"] = WHITESPACE | chars
+
+    if "statusline" in options:
+        sections = options["statusline"]
+        if not isinstance(sections, dict) or sections.keys() - {"left", "center", "right"}:
+            raise ValueError("editor.statusline expects left, center and right sections")
+        result["statusline"] = {
+            side: _layout(items, STATUS_FIELDS, f"editor.statusline.{side}") for side, items in sections.items()
+        }
+    return result
 
 
 @dataclass(frozen=True)
@@ -36,6 +116,7 @@ class Config:
     soft_wrap: bool = False
     inlay_hints: bool = False
     keymaps: ModeKeymaps = field(default_factory=dict)
+    display: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, path=None):
@@ -91,7 +172,7 @@ class Config:
         return cls(value, languages, commands, leader, keys, format_on_save, fix_on_save,
                    theme=theme, theme_directory=path.parent / "themes",
                    auto_indent=auto_indent, auto_pairs=auto_pairs, soft_wrap=soft_wrap, inlay_hints=inlay_hints,
-                   keymaps=keymaps)
+                   keymaps=keymaps, display=_display_options(options))
 
     @staticmethod
     def _keymaps(tables):

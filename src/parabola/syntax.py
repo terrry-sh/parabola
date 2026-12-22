@@ -17,10 +17,9 @@ def textobject_query(language, name):
 
 @cache
 def comment_query(language):
-    for name in ("comment", "Comment"):
-        if language.id_for_node_kind(name, True) is not None:
-            return Query(language, f"({name}) @comment.inside")
-    return None
+    nodes = [f"({name})" for name in ("comment", "Comment", "line_comment", "block_comment", "js_comment")
+             if language.id_for_node_kind(name, True) is not None]
+    return Query(language, f"[{' '.join(nodes)}] @comment.inside") if nodes else None
 
 
 def format_subtree(nodes):

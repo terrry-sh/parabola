@@ -7,7 +7,15 @@ from dataclasses import dataclass
 from functools import partial
 
 from .block import cell_bounds, line_width
-from .display import DisplayRow, display_cells, screen_cells, screen_column, wrap_rows
+from .display import (
+    DisplayRow,
+    display_cells,
+    gutter_layout,
+    gutter_width,
+    screen_cells,
+    screen_column,
+    wrap_rows,
+)
 from .input import MAX_PASTE_CHARS, Paste
 from .terminal_styles import TerminalStyles
 from .theme import HIGHLIGHT_SCOPES, highlight_scope_at, load_theme
@@ -48,9 +56,41 @@ def add(screen, row, column, text, style=0):
         pass
 
 
+@dataclass(frozen=True)
+class LineMarkers:
+    display: dict
+    indent_width: int
+    indent_end: int
+    trailing: int
+    newline: bool
+
+    @classmethod
+    def for_line(cls, state, text, newline):
+        display = state.get("display", {})
+        if "guide" not in display and "whitespace" not in display:
+            return None
+        width = state.get("indent_width", state["tab_width"])
+        indent = text[:len(text) - len(text.lstrip(" \t"))]
+        return cls(display, width, line_width(indent, state["tab_width"]), len(text.rstrip()), newline)
+
+    def visible(self, kind, offset):
+        mode = self.display.get("whitespace", {}).get(kind)
+        return mode == "all" or (mode == "trailing" and offset >= self.trailing and kind != "newline")
+
+    def cell(self, char, offset, column, within_tab=0):
+        guide = self.display.get("guide")
+        if (guide and column + self.indent_width <= self.indent_end and column % self.indent_width == 0
+                and column >= self.display["skip-levels"] * self.indent_width):
+            return guide, "ui.virtual.indent-guide"
+        kind = {" ": "space", "\t": "tab", "\u00a0": "nbsp"}[char]
+        if self.visible(kind, offset):
+            return self.display["characters"]["tabpad" if within_tab else kind], "ui.virtual.whitespace"
+        return (" " if char == "\t" else char), None
+
+
 def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_width=8, spans=(),
               selection=None, block=None, marked=(), carets=(), diagnostics=(), origin=0, cells=None,
-              hints=(), finish_line=True, labels=None):
+              hints=(), finish_line=True, labels=None, markers=None):
     if fill:
         add(screen, row, origin, " " * width, styles.attr(*scopes))
     right = left + width
@@ -72,14 +112,15 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
         diagnostic = "diagnostic" if any(start <= offset < stop for start, stop in diagnostics) else None
         highlight = highlight_scope_at(spans, offset)
         marked_scope = "ui.selection" if any(start <= offset < stop for start, stop in marked) else None
-        if text[offset] == "\t" and (block is not None or column < left or eol > right):
+        if text[offset] == "\t" and (markers or block is not None or column < left or eol > right):
             for cell in range(max(column, left), min(eol, right)):
                 selected = selection is not None and selection[0] <= offset < selection[1]
                 source_cell = document_column + cell - column
                 selected_scope = ("ui.selection.primary" if selected or block_left <= source_cell < block_right
                                   else marked_scope)
-                add(screen, row, origin + cell - left, " ",
-                    styles.attr(*scopes, highlight, diagnostic, selected_scope, caret))
+                glyph, marker = markers.cell("\t", offset, source_cell, cell - column) if markers else (" ", None)
+                add(screen, row, origin + cell - left, glyph,
+                    styles.attr(*scopes, marker or highlight, diagnostic, selected_scope, caret))
             continue
         if column >= left and eol <= right:
             if labels and (label := labels.get(offset)) is not None:
@@ -90,6 +131,9 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
             selected = selected or (block is not None and document_column < block_right
                                     and document_column + size > block_left)
             selected_scope = "ui.selection.primary" if selected else marked_scope
+            if markers and glyph in (" ", "\u00a0"):
+                glyph, marker = markers.cell(glyph, offset, document_column)
+                highlight = marker or highlight
             add(screen, row, origin + column - left, glyph,
                 styles.attr(*scopes, highlight, diagnostic, selected_scope, caret))
     if not finish_line:
@@ -105,11 +149,14 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
     if left <= eol < right:
         diagnostic_eol = any(start <= len(text) < stop for start, stop in diagnostics)
         marked_eol = any(start <= len(text) < stop for start, stop in marked)
-        if selected_eol or marked_eol or caret_eol or diagnostic_eol:
+        newline = markers and markers.newline and markers.visible("newline", len(text))
+        if selected_eol or marked_eol or caret_eol or diagnostic_eol or newline:
             selected = "ui.selection.primary" if selected_eol else "ui.selection" if marked_eol else None
             caret = "ui.cursor.secondary" if caret_eol else None
             diagnostic = "diagnostic" if diagnostic_eol else None
-            add(screen, row, origin + eol - left, " ", styles.attr(*scopes, diagnostic, selected, caret))
+            glyph = markers.display["characters"]["newline"] if newline else " "
+            marker = "ui.virtual.whitespace" if newline else None
+            add(screen, row, origin + eol - left, glyph, styles.attr(*scopes, marker, diagnostic, selected, caret))
 
 
 @dataclass
@@ -126,6 +173,10 @@ class Viewport:
         self.wrap_skip = 0
 
 
+def document_gutters(state, width):
+    return gutter_layout(state.get("display", {}), state["line_count"], bool(state.get("git_marks")), width)
+
+
 def wrapped_layout(state, top, width, cursor):
     row, column = cursor
     line = row - top
@@ -133,7 +184,7 @@ def wrapped_layout(state, top, width, cursor):
     tab_width = state["tab_width"]
     hints = state.get("inlay_hints", [])
     column_cell = screen_column(text, column, tab_width, hints[line] if hints else ())
-    gutter = int(bool(state.get("git_marks") and width > 1))
+    gutter = gutter_width(document_gutters(state, width))
     rows = []
     cursor_row = 0
     for index, text in enumerate(state["lines"]):
@@ -185,7 +236,7 @@ def align_viewport(read_view, state, viewport, height, width):
         if not state.get("soft_wrap"):
             row, offset = anchor
             text, tab_width, hints = viewport_line(read_view, state, previous_top, row)
-            text_width = width - int(bool(state.get("git_marks") and width > 1))
+            text_width = width - gutter_width(document_gutters(state, width))
             column = screen_column(text, offset, tab_width, hints)
             center = text_width // 2
             if text[offset:offset + 1] != "\t":
@@ -223,12 +274,13 @@ def document_view(read_view, state, viewport, body, width):
     text, tab_width, hints = viewport_line(read_view, state, viewport.top, row)
     cells = screen_column(text, column, tab_width, hints)
     old_top = viewport.top
-    gutter = int(bool(state.get("git_marks") and width > 1))
+    gutter = gutter_width(document_gutters(state, width))
     viewport.follow(row, cells, body, width - gutter)
     if viewport.top != old_top:
         state = read_view(viewport.top, body)
-        if int(bool(state.get("git_marks") and width > 1)) != gutter:
-            gutter = 1 - gutter
+        updated = gutter_width(document_gutters(state, width))
+        if updated != gutter:
+            gutter = updated
             viewport.follow(row, cells, body, width - gutter)
     viewport.cursor_row = row - viewport.top
     return state, None, viewport.cursor_row, gutter + cells - viewport.left
@@ -245,7 +297,9 @@ def draw_document(screen, state, viewport, body, width, styles, wrapped=None):
     labels = state.get("word_jump_labels", [])
     diagnostics = state.get("diagnostic_spans")
     marks = state.get("git_marks", [])
-    gutter = int(bool(marks and width > 1))
+    columns = document_gutters(state, width)
+    gutter = gutter_width(columns)
+    relative = state.get("display", {}).get("line-number") == "relative"
     carets = {}
     for caret_row, caret_column in state.get("extra_cursors", []):
         if (caret_row, caret_column) != (row, column):
@@ -253,11 +307,27 @@ def draw_document(screen, state, viewport, body, width, styles, wrapped=None):
     rows = wrapped if wrapped is not None else [
         DisplayRow(index, viewport.left, width - gutter) for index in range(min(body, len(state["lines"])))
     ]
+    previous_line = None
     for screen_row, fragment in enumerate(rows):
         index = fragment.line
-        if gutter and marks[index] and not fragment.continuation:
-            kind = marks[index]
-            add(screen, screen_row, 0, DIFF_MARKS[kind], styles.attr(f"diff.{kind}"))
+        line = viewport.top + index
+        if index != previous_line:
+            newline = line + 1 < state["line_count"] or state.get("final_newline", False)
+            markers = LineMarkers.for_line(state, state["lines"][index], newline)
+            previous_line = index
+        if not fragment.continuation:
+            x = 0
+            for kind, size in columns:
+                if kind == "line-numbers":
+                    number = abs(line - row) if relative and line != row else line + 1
+                    scope = "ui.linenr.selected" if line == row else "ui.linenr"
+                    add(screen, screen_row, x, str(number).rjust(size), styles.attr(scope))
+                elif kind == "diff" and marks and marks[index]:
+                    mark = marks[index]
+                    add(screen, screen_row, x, DIFF_MARKS[mark], styles.attr(f"diff.{mark}"))
+                elif kind == "diagnostics" and diagnostics and diagnostics[index]:
+                    add(screen, screen_row, x, "!", styles.attr("diagnostic"))
+                x += size
         spans = state["highlights"][index] if state["highlights"] else ()
         selected = selection["spans"][index] if selection is not None else None
         blockwise = selection is not None and selection.get("blockwise", False)
@@ -268,7 +338,7 @@ def draw_document(screen, state, viewport, body, width, styles, wrapped=None):
                   carets=carets.get(index + viewport.top, ()),
                   diagnostics=diagnostics[index] if diagnostics else (), origin=gutter, cells=fragment.cells,
                   hints=hints[index] if hints else (), finish_line=fragment.finish_line,
-                  labels=dict(labels[index]) if labels else None)
+                  labels=dict(labels[index]) if labels else None, markers=markers)
     for screen_row in range(len(rows), body):
         add(screen, screen_row, gutter, "~", styles.attr("ui.virtual"))
 
@@ -279,7 +349,7 @@ def changes_layout(width, active):
     return sidebar, pane, int(width - pane > 1)
 
 
-def draw_changes(screen, changes, viewport, body, width, tab_width, column, styles):
+def draw_changes(screen, changes, viewport, body, width, tab_width, column, styles, state=None):
     active = changes["focus"] == "editor"
     sidebar, pane, gutter = changes_layout(width, active)
     origin = pane + gutter
@@ -302,7 +372,10 @@ def draw_changes(screen, changes, viewport, body, width, tab_width, column, styl
         if index == changes["cursor_row"]:
             carets = [caret for caret in carets if caret != column]
         hints = item.get("inlay_hints", ())
-        draw_line(screen, index, text, left, width - origin, styles, scope,
+        markers = None
+        if active and state and "line" in item:
+            markers = LineMarkers.for_line(state, text, not item.get("no_newline"))
+        draw_line(screen, index, text, left, width - origin, styles, scope, markers=markers,
                    tab_width=tab_width, spans=item.get("highlights", ()), selection=item.get("selection"),
                    block=item.get("block"), marked=item.get("marked_selections", ()), carets=carets,
                    diagnostics=item.get("diagnostics", ()), origin=origin, hints=hints)
@@ -312,6 +385,72 @@ def draw_changes(screen, changes, viewport, body, width, tab_width, column, styl
                 add(screen, index, origin + end + 1 - left, "⏎", styles.attr("ui.virtual"))
     if not changes["rows"]:
         draw_line(screen, 0, changes["note"], 0, width - origin, styles, "ui.virtual", origin=origin)
+
+
+def draw_statusline(screen, y, width, styles, state, active, buffers_by_pane):
+    row, column = state["cursor"]
+    changes = state.get("changes")
+    buffer = state["buffer"]
+    selection = state.get("selection")
+    name = state["path"] or "[No Name]"
+    modified = " [+]" if state["dirty"] else ""
+    diagnostics = f"  {state['diagnostics']} diagnostics" if state["diagnostics"] else ""
+    recording = f" recording @{state['recording']}" if state.get("recording") else ""
+    multiple = "  MULTI" if state.get("cursor_count") else ""
+    if multiple and state.get("follow"):
+        multiple += " FOLLOW"
+    buffers = state.get("buffers", [])
+    buffer_label = f" b{buffer}" if len(buffers) > 1 else ""
+    if len(buffers_by_pane) > 1:
+        buffer_label += f" [window {active}]"
+    if any(item["dirty"] and item["number"] != buffer for item in buffers):
+        buffer_label += " [+ elsewhere]"
+    mode = state["mode"].replace("-", " ").upper()
+    if changes is not None:
+        if changes["focus"] == "list":
+            mode = "STAGED" if changes["staged"] else "CHANGES"
+            name = changes["path"]
+            modified = ""
+            diagnostics = ""
+        else:
+            mode += " · DIFF"
+            name = changes["path"] or name
+    mode_scope = "select" if selection is not None else state["mode"]
+    status_scope = f"ui.statusline.{mode_scope}"
+    location = "" if changes is not None and changes["focus"] == "list" else f"  {row + 1}:{column + 1}"
+    sections = state.get("display", {}).get("statusline")
+    if sections is None:
+        text = f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}{location}{diagnostics}"
+        draw_line(screen, y, text, 0, width, styles, status_scope, fill="bg" in styles.scope(status_scope))
+        return
+
+    fields = {
+        "mode": mode, "recording": recording.strip(), "selections": multiple.strip(),
+        "buffer": buffer_label.strip() or f"b{buffer}", "file-name": name, "file-base-name": name.rsplit("/", 1)[-1],
+        "file-modification-indicator": modified.strip(), "position": location.strip(),
+        "diagnostics": diagnostics.strip(), "separator": "│",
+        "file-type": state["language"] or "text", "file-encoding": state["encoding"],
+        "file-line-ending": state["line_ending"].upper(), "total-line-numbers": str(state["line_count"]),
+        "position-percentage": f"{(row + 1) * 100 // state['line_count']}%",
+    }
+    if not location:
+        for field in ("file-type", "file-encoding", "file-line-ending", "total-line-numbers", "position-percentage"):
+            fields[field] = ""
+    left, center, right = (
+        " ".join(fields[key] for key in sections.get(side, ()) if fields[key])
+        for side in ("left", "center", "right")
+    )
+    add(screen, y, 0, " " * width, styles.attr(status_scope))
+    right_x = max(0, width - line_width(right, 8))
+    center_width = line_width(center, 8)
+    center_x = (width - center_width) // 2
+    left_limit = right_x - bool(right)
+    if center and center_x > line_width(left, 8) and center_x + center_width <= left_limit:
+        draw_line(screen, y, center, 0, center_width, styles, status_scope, origin=center_x)
+    if left_limit > 0:
+        draw_line(screen, y, left, 0, left_limit, styles, status_scope)
+    if right:
+        draw_line(screen, y, right, 0, width - right_x, styles, status_scope, origin=right_x)
 
 
 def draw_picker(screen, picker, height, width, styles):
@@ -514,7 +653,7 @@ def _run(screen, editor):
             for key in tuple(views):
                 if key[0] not in buffers_by_pane or key[1] not in live_buffers:
                     del views[key]
-        row, column = state["cursor"]
+        column = state["cursor"][1]
         tab_width = state["tab_width"]
         changes = state.get("changes")
         wrapped = None
@@ -539,11 +678,10 @@ def _run(screen, editor):
             theme = state.get("theme")
             styles = TerminalStyles(theme if theme is not None else load_theme("default"))
             screen.clear()
-        selection = state.get("selection")
         screen.bkgdset(" ", styles.background)
         screen.erase()
         if changes is not None:
-            draw_changes(screen, changes, diff_viewport, body, width, tab_width, column, styles)
+            draw_changes(screen, changes, diff_viewport, body, width, tab_width, column, styles, state)
         elif state.get("picker") is None:
             for pane, y, x, rows, columns in boxes:
                 if pane is None:
@@ -562,34 +700,7 @@ def _run(screen, editor):
                 window = screen if len(boxes) == 1 else screen.derwin(rows, columns, y, x)
                 draw_document(window, pane_state, pane_view, rows, columns, styles, wrapped=fragments)
         if height > 1:
-            name = state["path"] or "[No Name]"
-            modified = " [+]" if state["dirty"] else ""
-            diagnostics = f"  {state['diagnostics']} diagnostics" if state["diagnostics"] else ""
-            recording = f" recording @{state['recording']}" if state.get("recording") else ""
-            multiple = "  MULTI" if state.get("cursor_count") else ""
-            if multiple and state.get("follow"):
-                multiple += " FOLLOW"
-            buffers = state.get("buffers", [])
-            buffer_label = f" b{buffer}" if len(buffers) > 1 else ""
-            if len(buffers_by_pane) > 1:
-                buffer_label += f" [window {active}]"
-            if any(item["dirty"] and item["number"] != buffer for item in buffers):
-                buffer_label += " [+ elsewhere]"
-            mode = state["mode"].replace("-", " ").upper()
-            if changes is not None:
-                if changes["focus"] == "list":
-                    mode = "STAGED" if changes["staged"] else "CHANGES"
-                    name = changes["path"]
-                    modified = ""
-                    diagnostics = ""
-                else:
-                    mode += " · DIFF"
-                    name = changes["path"] or name
-            mode_scope = "select" if selection is not None else state["mode"]
-            status_scope = f"ui.statusline.{mode_scope}"
-            location = "" if changes is not None and changes["focus"] == "list" else f"  {row + 1}:{column + 1}"
-            draw_line(screen, height - 2, f" {mode}{recording}{multiple}{buffer_label}  {name}{modified}{location}{diagnostics}",
-                      0, width, styles, status_scope, fill="bg" in styles.scope(status_scope))
+            draw_statusline(screen, height - 2, width, styles, state, active, buffers_by_pane)
         leader = state.get("leader")
         status = state["prompt"] or state["status"] or state.get("diagnostic_message", "")
         showing_editor = changes is None or changes["focus"] == "editor"

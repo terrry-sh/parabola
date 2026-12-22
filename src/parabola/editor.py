@@ -27,7 +27,14 @@ from .block import (
 )
 from .changes import Changes, Diff, Repository, display_path
 from .config import Config
-from .display import DisplayRow, display_cells, screen_column, wrap_rows
+from .display import (
+    DisplayRow,
+    display_cells,
+    gutter_layout,
+    gutter_width,
+    screen_column,
+    wrap_rows,
+)
 from .document import (
     GRAPHEME,
     Document,
@@ -75,7 +82,14 @@ from .input import (
     InputEngine,
     Paste,
 )
-from .languages import LANGUAGES, Highlighting, SyntaxTree, detect
+from .languages import (
+    LANGUAGES,
+    Highlighting,
+    SyntaxTree,
+    configured_languages,
+    detect,
+    project_languages,
+)
 from .lsp import (
     GOTO_REQUESTS,
     LanguageWorkspaces,
@@ -441,6 +455,8 @@ class Editor:
         self._jump_index = 0
         self.word_jump: WordJump | None = None
         self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
+        self.languages = configured_languages(self.config.language_servers)
+        self.project_languages = project_languages(self.root, self.languages)
         repository_root = git_root(self.root)
         self.git = Repository(repository_root) if repository_root is not None else None
         self.changes = None
@@ -510,9 +526,17 @@ class Editor:
         self._buffers[number] = buffer
         return buffer
 
+    def languages_for(self, path):
+        if path is not None and path.is_relative_to(self.root):
+            return self.project_languages
+        return self.languages
+
+    def _detect_language(self, buffer):
+        return detect(buffer.document.path, buffer.document.line(0), self.languages_for(buffer.path_key))
+
     def _setup_language(self):
         self._subtree_popup: Documentation | None = None
-        self.language = detect(self.document.path, self.document.line(0))
+        self.language = self._detect_language(self._buffer)
         if self.language == "python":
             self.structure = PythonStructure(self.document)
         elif self.language == "rust":
@@ -544,7 +568,7 @@ class Editor:
     def _attach_language(self, buffer):
         if not self.enable_languages or buffer.path_key is None:
             return
-        language = detect(buffer.document.path, buffer.document.line(0))
+        language = self._detect_language(buffer)
         services = self.workspaces.documents.get(buffer.number)
         if services is not None and services.language != language:
             self.workspaces.detach(buffer.number)
@@ -963,14 +987,19 @@ class Editor:
 
     @property
     def tab_width(self):
-        return LANGUAGES[self.language].tab_width if self.language else 8
+        return self.languages_for(self._buffer.path_key)[self.language].tab_width if self.language else 8
+
+    @staticmethod
+    def _indent_for(buffer, defaults):
+        if buffer.indent_style is not None:
+            return buffer.indent_style
+        if defaults is None:
+            return 0
+        return defaults.tab_width if defaults.indent_style is None else defaults.indent_style
 
     @property
     def indent_style(self):
-        override = self._buffer.indent_style
-        if override is not None:
-            return override
-        return self.tab_width if self.language else 0
+        return self._indent_for(self._buffer, self.languages_for(self._buffer.path_key).get(self.language))
 
     def feed(self, key, *, viewport_size=None, viewport_cursor_row=None, viewport_left=0):
         if not isinstance(key, Paste):
@@ -2213,7 +2242,7 @@ class Editor:
 
     def _text_for_save(self, buffer, path):
         if (self.config.python_fix_on_save or self.config.python_format_on_save) and detect(
-            path, buffer.document.line(0)
+            path, buffer.document.line(0), self.languages_for(path)
         ) == "python":
             return ruff_save_text(buffer.document, path, self.root, self.config)
         return None
@@ -3056,7 +3085,9 @@ class Editor:
         return height, width, min(self._viewport_cursor[2], height - 1)
 
     def _text_width(self, width):
-        return width - 1 if width > 1 and self._gutter_diff(self._buffer) is not None else width
+        display = self.config.display
+        automatic_diff = "gutters" not in display and self._gutter_diff(self._buffer) is not None
+        return width - gutter_width(gutter_layout(display, self.document.line_count, automatic_diff, width))
 
     def _wrap_line(self, row, text, width, *, cursor_at_end=False):
         hints = self._view_inlay_hints(self._buffer, row, row + 1)
@@ -5428,7 +5459,7 @@ class Editor:
         return offset + boundary.start, offset + len(indent), boundary.before
 
     def _line_comment_token(self):
-        return LANGUAGES[self.language].comment if self.language else ""
+        return self.languages_for(self._buffer.path_key)[self.language].comment if self.language else ""
 
     def _line_comment_tokens(self):
         token = self._line_comment_token()
@@ -6269,7 +6300,7 @@ class Editor:
             return self.view(top, height)
         pane = self._panes[number]
         buffer = pane.buffer
-        language = detect(buffer.document.path, buffer.document.line(0))
+        language = self._detect_language(buffer)
         services = self.workspaces.documents.get(buffer.number)
         issues = services.current_diagnostics() if services else []
         view = pane.views.get(buffer.number)
@@ -6284,7 +6315,8 @@ class Editor:
         diagnostic_spans, diagnostic_message = self._view_diagnostics(document, cursor, issues, top, end)
         diff = self._gutter_diff(buffer)
         highlighting = self._buffer_highlighting(buffer, language)
-        tab_width = LANGUAGES[language].tab_width if language else 8
+        defaults = self.languages_for(buffer.path_key).get(language)
+        tab_width = defaults.tab_width if defaults else 8
         alignment = pane.alignments.get(buffer.number)
         return {
             "buffer": buffer.number,
@@ -6301,6 +6333,11 @@ class Editor:
             "path": display_path(document.path) if document.path is not None else "",
             "tab_width": tab_width,
             "soft_wrap": self.soft_wrap,
+            "display": self.config.display,
+            "indent_width": self._indent_for(buffer, defaults) or tab_width,
+            "encoding": document.encoding,
+            "line_ending": "crlf" if document.line_ending == "\r\n" else "lf",
+            "final_newline": document.final_newline,
             "viewport_alignment": (
                 {"sequence": alignment.sequence, "placement": alignment.placement,
                  "cursor": list(document.coordinates(alignment.position.offset))}

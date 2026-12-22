@@ -28,6 +28,8 @@
 "diff.delete" = "red"
 "diff.replace" = "yellow"
 "diff.fold" = { modifiers = ["dim"] }
+"ui.linenr" = { modifiers = ["dim"] }
+"ui.linenr.selected" = { modifiers = ["bold"] }
 "ui.virtual" = { modifiers = ["dim"] }
 "ui.selection" = { modifiers = ["reversed"] }
 "ui.cursor.secondary" = { modifiers = ["bold", "underlined"] }

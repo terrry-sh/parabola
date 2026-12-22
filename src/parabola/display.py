@@ -9,6 +9,23 @@ from .block import line_width
 from .document import GRAPHEME, cell_width
 
 
+def gutter_layout(display, line_count, has_diff, width):
+    """Return visible columns and their widths, reserving at least one text cell."""
+    layout = display.get("gutters", ("diff",) if has_diff else ())
+    columns = []
+    remaining = width - 1
+    for kind in layout:
+        size = len(str(line_count)) if kind == "line-numbers" else 1
+        if size <= remaining:
+            columns.append((kind, size))
+            remaining -= size
+    return columns
+
+
+def gutter_width(columns):
+    return sum(size for _, size in columns)
+
+
 def screen_cells(text, tab_width=8):
     column = 0
     for match in GRAPHEME.finditer(text):

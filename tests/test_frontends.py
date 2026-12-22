@@ -13,7 +13,10 @@ from functools import partial
 from time import monotonic, sleep
 from types import SimpleNamespace
 
+import pytest
+
 from parabola.changes import Diff
+from parabola.config import Config
 from parabola.display import wrap_rows
 from parabola.document import Document
 from parabola.editor import Editor
@@ -22,6 +25,7 @@ from parabola.terminal import (
     Viewport,
     document_view,
     draw_document,
+    draw_statusline,
     wrapped_view,
 )
 from parabola.windows import pane_regions
@@ -797,12 +801,17 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
         os.close(master)
 
 
-def test_tui_wrapped_motions_use_the_active_split_width(tmp_path):
+@pytest.mark.parametrize("gutter_width", [0, 2])
+def test_tui_wrapped_motions_use_the_active_split_width(tmp_path, gutter_width):
     path = tmp_path / "wrapped.txt"
     digits = "0123456789" * 5
     path.write_text(f"abc界\t{digits}\nlast\n")
     config = tmp_path / "config.toml"
-    config.write_text("[editor]\nsoft-wrap = true\n")
+    options = (
+        'line-number = "relative"\ngutters = ["line-numbers", "spacer"]\n'
+        'whitespace.render = "all"\nstatusline.left = ["mode", "file-base-name"]\n'
+    ) if gutter_width else ""
+    config.write_text("[editor]\nsoft-wrap = true\n" + options)
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 41, 0, 0))
@@ -835,12 +844,13 @@ def test_tui_wrapped_motions_use_the_active_split_width(tmp_path):
             return process.poll() is not None
 
         eventually(ready)
-        # Two 20-cell panes with a one-cell separator. The tab starts at cell 5;
-        # the next row's cell 5 is document cell 25 (digit index 17).
+        # The tab starts at cell 5 in each 20-cell pane. Its wrapped target
+        # moves left by the width of the pane's gutter.
+        deleted = 17 - gutter_width
         os.write(master, b":vsplit\r4lgjxgkx:wqa\r")
         eventually(exited)
         assert process.returncode == 0, output.decode(errors="replace")
-        assert path.read_text() == f"abc界{digits[:17]}{digits[18:]}\nlast\n"
+        assert path.read_text() == f"abc界{digits[:deleted]}{digits[deleted + 1:]}\nlast\n"
     finally:
         if process.poll() is None:
             process.kill()
@@ -848,14 +858,15 @@ def test_tui_wrapped_motions_use_the_active_split_width(tmp_path):
         os.close(master)
 
 
-def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gutter", [0, 1])
+def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch, gutter):
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "notes.txt"
     path.write_text("hello world\nsecond row\n")
     second = tmp_path / "second.txt"
     second.write_text("other file\n")
     config = tmp_path / "config.toml"
-    config.write_text('theme = "light"\n')
+    config.write_text('theme = "light"\n[editor]\nwhitespace.render = "all"\n' + ('gutters = ["diff"]\n' if gutter else ''))
     socket_path = "parabola.sock"
     process = subprocess.Popen(
         [sys.executable, "-m", "parabola", "--config", str(config), "--listen", socket_path, str(path), str(second)],
@@ -874,6 +885,8 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
             assert stat.S_IMODE(os.stat(socket_path).st_mode) == 0o600
             state = client.view(0, 1)
             assert state["lines"] == ["hello world"]
+            assert state["display"].get("gutters", []) == ["diff"] * gutter
+            assert state["display"]["whitespace"]["tab"] == "all"
             assert state["theme"]["name"] == "light"
             assert state["theme"]["styles"]["ui.background"]["bg"] == "#f7f8fc"
             client.feed(":")
@@ -951,37 +964,37 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
             assert not client.closed
             assert client.pane_layout()["layout"] == 2
             for key in [":", *"wrap", "<CR>", "0", "g", "j"]:
-                client.feed(key, viewport_size=(8, 4))
+                client.feed(key, viewport_size=(8, 4 + gutter))
             assert client.view(0, 1)["cursor"] == [0, 4]
             for key in "zt":
                 client.feed(key)
             viewport = Viewport()
-            _, fragments, row, column = document_view(client.view, client.view(0, 8), viewport, 8, 4)
-            assert (fragments[0].left, row, column) == (4, 0, 0)
+            _, fragments, row, column = document_view(client.view, client.view(0, 8), viewport, 8, 4 + gutter)
+            assert (fragments[0].left, row, column) == (4, 0, gutter)
             for key in "gk":
-                client.feed(key, viewport_size=(8, 4))
+                client.feed(key, viewport_size=(8, 4 + gutter))
             assert client.view(0, 1)["cursor"] == [0, 0]
             for key in "gj":
                 client.feed(key)
             assert client.view(0, 1)["cursor"] == [0, 0]
             for down, up in [("<C-f>", "<C-b>"), ("<C-d>", "<C-u>")]:
-                client.feed(down, viewport_size=(1, 4))
+                client.feed(down, viewport_size=(1, 4 + gutter))
                 assert client.view(0, 1)["cursor"] == [0, 4]
-                client.feed(up, viewport_size=(1, 4))
+                client.feed(up, viewport_size=(1, 4 + gutter))
                 assert client.view(0, 1)["cursor"] == [0, 0]
             for key in "zj":
-                client.feed(key, viewport_size=(3, 4), viewport_cursor_row=0)
-            _, fragments, row, column = document_view(client.view, client.view(0, 3), Viewport(), 3, 4)
+                client.feed(key, viewport_size=(3, 4 + gutter), viewport_cursor_row=0)
+            _, fragments, row, column = document_view(client.view, client.view(0, 3), Viewport(), 3, 4 + gutter)
             assert client.view(0, 1)["cursor"] == [0, 4]
-            assert (fragments[0].left, row, column) == (4, 0, 0)
+            assert (fragments[0].left, row, column) == (4, 0, gutter)
             for key in (":", *"nowrap", "<CR>", "z", "m"):
                 client.feed(key)
             viewport = Viewport()
-            state, _, row, column = document_view(client.view, client.view(0, 3), viewport, 3, 4)
+            state, _, row, column = document_view(client.view, client.view(0, 3), viewport, 3, 4 + gutter)
             assert state["cursor"] == [0, 4]
-            assert (viewport.left, row, column) == (2, 0, 2)
+            assert (viewport.left, row, column) == (2, 0, 2 + gutter)
             for key in "gW":
-                client.feed(key, viewport_size=(3, 5), viewport_cursor_row=row, viewport_left=viewport.left)
+                client.feed(key, viewport_size=(3, 5 + gutter), viewport_cursor_row=row, viewport_left=viewport.left)
             assert client.view(0, 1)["word_jump_labels"] == [[[5, "a"], [6, "a"]]]
             for key in "aa":
                 client.feed(key)
@@ -1015,3 +1028,95 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch):
             process.kill()
             process.wait()
         process.stderr.close()
+
+
+def test_gutters_share_geometry_with_wrapped_motion_and_relative_numbers(tmp_path, monkeypatch):
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[editor]\nline-number = "relative"\nsoft-wrap = true\n'
+        'gutters = ["diagnostics", "line-numbers", "diff", "spacer"]\n'
+    )
+    editor = Editor(Document("one\nabcdefgh\n" + "rest\n" * 10), Config.load(config))
+    try:
+        diff = Diff(["old\n"], ["one\n"], True)
+        monkeypatch.setattr(editor, "_gutter_diff", lambda buffer: diff)
+        editor.feed("j")
+        for key in "gj":
+            editor.feed(key, viewport_size=(5, 9))
+        viewport = Viewport()
+        state, rows, y, x = document_view(editor.view, editor.view(0, 5), viewport, 5, 9)
+        assert state["cursor"] == [1, 4]
+        assert (y, x) == (2, 5)
+        state["diagnostic_spans"][0] = [[0, 1]]
+        calls = []
+        screen = SimpleNamespace(addstr=lambda *args: calls.append(args))
+        styles = SimpleNamespace(attr=lambda *scopes: scopes)
+        draw_document(screen, state, viewport, 5, 9, styles, wrapped=rows)
+        cells = {(r, c): glyph for r, c, glyph, _ in calls}
+        assert (cells[0, 0], cells[0, 1], cells[0, 3]) == ("!", " 1", "~")
+        assert cells[1, 1] == " 2" and cells[3, 1] == " 1" and cells[4, 1] == " 2"
+        assert (2, 1) not in cells and cells[y, x] == "e"
+        assert editor._text_width(1) == 1
+        assert document_view(editor.view, editor.view(0, 5), Viewport(), 5, 1)[3] == 0
+    finally:
+        editor.close()
+
+
+def test_markers_preserve_tab_cells_selections_and_real_line_endings(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[editor]\ngutters = []\nsoft-wrap = true\n'
+        '[editor.indent-guides]\nrender = true\nskip-levels = 1\ncharacter = "|"\n'
+        '[editor.whitespace]\nrender = { tab = "all", space = "trailing", newline = "all" }\n'
+        'characters = { tab = ">", tabpad = "-", space = ".", newline = "$" }\n'
+    )
+    original = "\tfoo bar  \r\n    end"
+    editor = Editor(Document(original), Config.load(config))
+    try:
+        editor.execute("indent-style 2")
+        editor.feed("<C-v>")
+        viewport = Viewport()
+        state, rows, _, _ = document_view(editor.view, editor.view(0, 10), viewport, 10, 5)
+        calls = []
+        screen = SimpleNamespace(addstr=lambda *args: calls.append(args))
+        styles = SimpleNamespace(attr=lambda *scopes: scopes)
+        draw_document(screen, state, viewport, 10, 5, styles, wrapped=rows)
+        text = "".join(glyph for _, _, glyph, _ in calls if glyph != "~")
+        assert text == ">-|-|-|-foo bar..$  | end"
+        assert all("ui.selection.primary" in scopes for _, _, _, scopes in calls[:8])
+        assert editor.document.text == original and not editor.document.dirty
+    finally:
+        editor.close()
+
+
+def test_statusline_sections_use_display_cells_and_buffer_metadata(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[editor.statusline]\nleft = ["mode", "file-base-name"]\ncenter = ["file-type"]\n'
+        'right = ["file-encoding", "file-line-ending", "position"]\n'
+    )
+    editor = Editor(Document("a\nb", path=tmp_path / "界.go"), Config.load(config))
+    try:
+        editor.feed("j")
+        calls = []
+        screen = SimpleNamespace(addstr=lambda *args: calls.append(args))
+        styles = SimpleNamespace(attr=lambda *scopes: scopes)
+        draw_statusline(screen, 1, 50, styles, editor.view(0, 2), 1, {1: 1})
+        cells = {column: glyph for _, column, glyph, _ in calls}
+        assert "".join(cells.get(x, "") for x in range(13)) == "NORMAL 界.go"
+        assert cells[7] == "界" and cells[9] == "."
+        assert cells[24] + cells[25] == "go"
+        assert "".join(cells[x] for x in range(38, 50)) == "utf-8 LF 2:1"
+    finally:
+        editor.close()
+
+
+@pytest.mark.parametrize("setting", ['gutters = ["other"]', 'line-number = "mixed"',
+                                     'indent-guides.character = "界"', 'indent-guides.skip-levels = -1',
+                                     'whitespace.render = "sometimes"', 'whitespace.characters.tab = "ab"',
+                                     'statusline.left = ["bogus"]'])
+def test_invalid_display_settings(tmp_path, setting):
+    config = tmp_path / "config.toml"
+    config.write_text(f"[editor]\n{setting}\n")
+    with pytest.raises(ValueError):
+        Config.load(config)

@@ -158,7 +158,7 @@ Use `mA` to select named siblings as independent Visual ranges. It looks for the
 
 Use `mb` to move to the start of the enclosing syntax node and `me` to move just past its end. The motions skip boundaries already at the cursor; a count moves across that many distinct boundaries. In Visual mode they extend the selection from its existing anchor.
 
-Use `gcc` to toggle a line comment or `gc` with a motion or Visual selection to comment multiple lines in Python, Rust, YAML, or TOML. Use `gCC` or Visual `gC` for block comments in Rust and Markdown. `>>` and `<<` shift indentation; use `>` or `<` with a motion or in Visual mode. In Insert mode, Ctrl-T and Ctrl-D shift the current line.
+Use `gcc` to toggle a line comment or `gc` with a motion or Visual selection to comment multiple lines in languages with line comments. Use `gCC` or Visual `gC` for block comments in languages with paired comment delimiters. `>>` and `<<` shift indentation; use `>` or `<` with a motion or in Visual mode. In Insert mode, Ctrl-T and Ctrl-D shift the current line.
 
 With a Visual selection, press `S` followed by a bracket or quote to surround it. Use `mr` followed by the old and new delimiter to replace a surrounding pair (for example, `mr)]` changes parentheses to square brackets), or `md` followed by a delimiter to remove the pair.
 
@@ -265,6 +265,47 @@ code-actions = "a"
 changes = "g"
 ```
 
+### Gutters, whitespace and status line
+
+The default gutter shows Git marks when the buffer has changes. To choose which columns appear, set `gutters` in the existing `[editor]` table. This example also turns on indent guides, marks tabs and trailing spaces, and shows the file type and cursor position on the right.
+
+```toml
+[editor]
+gutters = ["diagnostics", "line-numbers", "spacer", "diff"]
+line-number = "relative"
+
+[editor.indent-guides]
+render = true
+character = "│"
+skip-levels = 0
+
+[editor.whitespace.render]
+space = "trailing"
+tab = "all"
+newline = "none"
+nbsp = "all"
+
+[editor.whitespace.characters]
+space = "·"
+tab = "→"
+tabpad = " "
+newline = "↵"
+nbsp = "⍽"
+
+[editor.statusline]
+left = ["mode", "recording", "selections", "buffer", "file-base-name", "file-modification-indicator"]
+center = ["diagnostics"]
+right = ["file-type", "file-encoding", "file-line-ending", "separator", "position"]
+```
+
+Gutters appear in list order. An empty list hides all columns. `diagnostics` marks affected lines with `!`, `diff` reserves a cell for Git changes, and `spacer` inserts a blank column. Line numbers default to `absolute`. With `relative`, each pane shows its cursor's absolute line number and distances to other document lines. Wrapped continuations share the original line's number. Setting just `line-number` enables numbers, a spacer and a Git column.
+
+Set `whitespace.render = "all"` or `"none"` under `[editor]` for all types, or configure each type as above. `"trailing"` marks spaces, tabs and nonbreaking spaces after the last non-whitespace character. Newline marks appear at actual line breaks when the row has room. Guides take precedence at the start of each full indent level. Each marker must fit in one terminal cell. Themes can style `ui.linenr`, `ui.linenr.selected`, `ui.virtual.indent-guide` and `ui.virtual.whitespace`.
+
+Custom status lines also accept `file-name` for the full path, `total-line-numbers` and `position-percentage`. Omitted sections are empty. The center section hides when it would overlap either side.
+
+### Keymaps
+
 Use `[keys.normal]`, `[keys.insert]`, and `[keys.visual]` to customize editing keys by mode. The Visual table applies to characterwise, linewise, and blockwise selections. Existing bindings still work unless you override them.
 
 ```toml
@@ -346,6 +387,34 @@ Themes inherit `default` unless they specify another parent. A child can replace
 
 Python, Rust, Markdown, YAML, TOML, JSON, XML, and HTML have built-in Tree-sitter highlighting. Python uses bundled ty for type checking and code intelligence and Ruff for lint diagnostics, fixes, and formatting. Rust, Markdown, YAML, TOML, and JSON discover `rust-analyzer`, `marksman`, `yaml-language-server`, `taplo`, and `vscode-json-language-server` on `PATH`.
 
+These additional built-in grammars support live highlighting, syntax-node selection, comment navigation and indentation. Parabola discovers their language servers on `PATH`.
+
+| Language IDs | File examples | Default server |
+| --- | --- | --- |
+| `javascript`, `jsx`, `typescript`, `tsx` | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx` | `typescript-language-server` |
+| `css` | `.css` | `vscode-css-language-server` |
+| `go` | `.go` | `gopls` |
+| `bash` | `.sh`, `.bash`, `.bashrc` | `bash-language-server` |
+| `c`, `cpp` | `.c`, `.h`, `.cpp`, `.cc`, `.hpp` | `clangd` |
+| `java` | `.java` | `jdtls` |
+| `lua` | `.lua` | `lua-language-server` |
+| `ruby` | `.rb`, `Gemfile`, `Rakefile` | `ruby-lsp` |
+| `php` | `.php`, `.phtml` | `intelephense` |
+
+For project-specific defaults, put `.parabola/languages.toml` in the navigation root. Parabola reads this file at startup and applies it to files within that root. For example, to treat headers as C++ and use tabs for indentation:
+
+```toml
+[language.cpp]
+extensions = ["h"]
+filenames = ["WidgetImpl"]
+tab-width = 4
+indent-style = "tabs"
+comment-token = "//"
+servers = ["clangd"]
+```
+
+Use one table per built-in language. Extensions are case-insensitive and override built-in associations. Exact filenames take priority. Tab widths and space indentation levels accept 1–16. The buffer's `:indent-style` setting overrides the project default. Project server lists can reorder or narrow the servers enabled for that language in the user configuration, including `servers = []` to disable them. Define executable commands in the user configuration.
+
 Use `:tree-sitter-highlight-name` to see the theme scope Parabola uses for the syntax highlight under the cursor. It reads the live parse, including unsaved edits.
 
 Use `:tree-sitter-scopes` to see the enclosing syntax nodes under the cursor, from the root to the innermost node. It also uses the live parse.
@@ -417,6 +486,8 @@ The headless instance accepts one UI connection at a time. Disconnecting leaves 
 | `parabola.paste` | `[text]` | `{"closed": boolean}` after inserting a literal paste (up to 1,048,576 code points) |
 
 Rows and document columns are zero-based. View columns and highlight ranges count Unicode code points. If highlight ranges overlap, the first matching range takes precedence. When Visual mode is active, `parabola.view` also returns `selection`: an anchor, a `linewise` flag, and per-visible-row half-open spans (or `null` for an unselected row). For characterwise and linewise selections a span may include a position past the text to indicate a selected line ending. When `blockwise` is `true`, the spans are in display cells instead, and a `null` end means through that row's end of line. Clients pull view state to display changes.
+
+Both document views include `display` with resolved gutter, numbering, whitespace, guide and status-line settings. They also include `indent_width`, `encoding`, `line_ending` and `final_newline`. Markers are overlays and line numbers use document rows. The Git Changes view has its own diff gutter.
 
 For screen-row and page motions, pass the document area's full height (1–500) and width in terminal cells, including any pane separators and gutters. Without these dimensions, `gj` and `gk` use document lines, and the page keys don't move.
 

@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlparse
 
 from .document import Document, character_column, disk_state, utf_units
 from .documentation import Documentation, documentation_page, signature_page
-from .languages import LANGUAGES, resolve_server
+from .languages import resolve_server
 from .project import Result, navigation_root, python_file_snapshot
 from .snippets import expand_snippet
 
@@ -262,6 +262,9 @@ def symbol_locations(entries, uri, parent=""):
         yield from symbol_locations(item.get("children", ()), uri, qualified)
 
 
+LSP_LANGUAGE_IDS = {"jsx": "javascriptreact", "tsx": "typescriptreact", "bash": "shellscript"}
+
+
 def workspace_root(path, language, root=None):
     if language == "python":
         root = root if root is not None and path.is_relative_to(root) else navigation_root(path)
@@ -269,6 +272,16 @@ def workspace_root(path, language, root=None):
                      and (parent / "pyproject.toml").is_file()), root)
     markers = {
         "rust": ("Cargo.toml",),
+        "javascript": ("package.json", "jsconfig.json"),
+        "jsx": ("package.json", "jsconfig.json"),
+        "typescript": ("tsconfig.json", "package.json"),
+        "tsx": ("tsconfig.json", "package.json"),
+        "go": ("go.mod", "go.work"),
+        "java": ("pom.xml", "build.gradle", "build.gradle.kts"),
+        "ruby": ("Gemfile",),
+        "php": ("composer.json",),
+        "c": ("compile_commands.json", "CMakeLists.txt"),
+        "cpp": ("compile_commands.json", "CMakeLists.txt"),
         "markdown": (".marksman.toml",),
     }.get(language, ())
     return next((parent for parent in path.parents if any((parent / marker).exists()
@@ -457,7 +470,8 @@ class LanguageServer:
         self.version += 1
         if previous is None:
             self.notify("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": language, "version": self.version, "text": text,
+                "uri": uri, "languageId": LSP_LANGUAGE_IDS.get(language, language),
+                "version": self.version, "text": text,
             }})
         else:
             settings = self.capabilities.get("textDocumentSync", 0)
@@ -730,7 +744,8 @@ class LanguageWorkspaces:
         root = workspace_root(buffer.path_key, language, self.editor.root)
         services = LanguageServices(self.editor, buffer, language)
         self.documents[buffer.number] = services
-        for name in dict.fromkeys(self.editor.config.language_servers.get(language, LANGUAGES[language].servers)):
+        defaults = self.editor.languages_for(buffer.path_key)[language]
+        for name in dict.fromkeys(defaults.servers):
             key = root, name
             if key not in self.servers:
                 command = resolve_server(name, self.editor.config.server_commands)
