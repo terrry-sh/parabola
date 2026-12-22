@@ -65,6 +65,12 @@ def test_changes_preview_edits_real_buffer_and_preserves_cursor_and_undo(tmp_pat
         assert first.read_text().splitlines()[12] == "new line"
         keys(editor, "<Esc>", "]", "c")
         assert editor.view(0, 8)["cursor"] == [30, 0]
+        keys(editor, "[", "G")
+        assert editor.view(0, 8)["cursor"] == [12, 0]
+        keys(editor, "]", "G")
+        state = editor.view(0, 8)
+        assert state["cursor"] == [30, 0]
+        assert state["changes"]["rows"][state["changes"]["cursor_row"]]["line"] == 30
         keys(editor, "1", "0", "k")
         state = editor.view(0, 8)
         assert state["cursor"] == [20, 0]
@@ -84,6 +90,40 @@ def test_changes_preview_edits_real_buffer_and_preserves_cursor_and_undo(tmp_pat
         state = eventually(editor, lambda state: "replace" in state["git_marks"])
         assert state["changes"] is None
         assert state["git_marks"][12] == "replace"
+    finally:
+        editor.close()
+
+
+def test_first_and_last_hunk_jumps_skip_intermediate_hunks_and_recall_the_origin(tmp_path):
+    git(tmp_path, "init", "-q")
+    path = tmp_path / "hunks.txt"
+    lines = [f"line {number}" for number in range(60)]
+    path.write_text("\n".join(lines) + "\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "base")
+    lines[5] = "first hunk"
+    lines[24] = "middle hunk"
+    lines.pop()
+    path.write_text("\n".join(lines) + "\n")
+
+    editor = Editor(Document.open(path))
+    try:
+        state = eventually(editor, lambda state: state["git_marks"].count("replace") == 2)
+        last = len(lines) - 1
+        assert state["git_marks"][last] == "delete"
+        keys(editor, *"36G3l]G")
+        assert editor.view(0, 60)["cursor"] == [last, 0]
+        keys(editor, "<C-o>")
+        assert editor.view(0, 60)["cursor"] == [35, 3]
+        keys(editor, "[", "G")
+        assert editor.view(0, 60)["cursor"] == [5, 0]
+        keys(editor, "<C-o>")
+        assert editor.view(0, 60)["cursor"] == [35, 3]
+
+        keys(editor, *"[G]c")
+        assert editor.view(0, 60)["cursor"] == [24, 0]
+        keys(editor, *"]G[c")
+        assert editor.view(0, 60)["cursor"] == [24, 0]
     finally:
         editor.close()
 

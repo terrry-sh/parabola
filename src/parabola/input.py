@@ -5,13 +5,16 @@ from dataclasses import dataclass
 from string import ascii_letters, ascii_lowercase
 
 DEFAULT_LEADER = " "
-VISUAL_LEADER_COMMANDS = {"hover", "code-actions", "windows"}
+VISUAL_LEADER_COMMANDS = {"hover", "code-actions", "select-references", "jumplist", "windows", "yank-active-to-clipboard"}
 WINDOW_KEYS = {
-    "s": "split", "v": "vsplit", "w": "next", "W": "previous",
+    "s": "split", "v": "vsplit", "t": "transpose", "w": "next", "W": "previous",
+    "f": "file-horizontal", "F": "file-vertical",
     "h": "left", "j": "down", "k": "up", "l": "right",
+    "H": "swap-left", "J": "swap-down", "K": "swap-up", "L": "swap-right",
     "<Left>": "left", "<Down>": "down", "<Up>": "up", "<Right>": "right",
     "c": "close", "q": "quit", "o": "only", "<C-w>": "next",
 }
+SCRATCH_SPLIT_KEYS = {"s": "hsplit-new", "v": "vsplit-new"}
 TEXT_REGISTERS = set(ascii_letters + '"+_')
 MAX_PASTE_CHARS = 1024 * 1024
 KEYMAP_TIMEOUT = 0.5
@@ -82,9 +85,9 @@ MOTIONS = {
     " ": "l",
     "<Left>": "h", "<Down>": "j", "<Up>": "k", "<Right>": "l",
     "w": "w", "b": "b", "e": "e", "W": "W", "B": "B", "E": "E",
-    "0": "0", "^": "^", "$": "$", "G": "G",
+    "0": "0", "^": "^", "$": "$", "|": "|", "G": "G",
     "<Home>": "0", "<End>": "$",
-    ";": ";", ",": ",", "%": "%",
+    ";": ";", ",": ",", "%": "%", "{": "{", "}": "}",
 }
 OPERATORS = {
     "d": "delete", "c": "change", "y": "yank", ">": "indent", "<": "unindent",
@@ -97,11 +100,25 @@ DELIMITERS = {
     **dict.fromkeys("{}B", "{}"), **dict.fromkeys("<>", "<>"),
 }
 PAIR_OBJECTS = {prefix + key for prefix in "ia" for key in DELIMITERS}
-SYNTAX_KINDS = {"f": "function", "t": "class", "a": "parameter", "c": "comment", "T": "test", "e": "entry"}
+SYNTAX_KINDS = {
+    "f": "function", "t": "class", "a": "parameter", "c": "comment", "T": "test", "e": "entry", "x": "xml-element",
+}
 SYNTAX_OBJECTS = {prefix + key for prefix in "ia" for key in SYNTAX_KINDS}
-SYNTAX_MOTIONS = {prefix + key for prefix in "[]" for key in SYNTAX_KINDS if key != "c"}
-SYNTAX_SELECTION = {"o": "expand", "i": "shrink", "[": "previous", "]": "next"}
-GOTO_KEYS = {"d": "definition", "D": "declaration", "y": "type-definition", "i": "implementation"}
+SYNTAX_MOTION_KINDS = {key: kind for key, kind in SYNTAX_KINDS.items() if key != "c"} | {";": "comment"}
+SYNTAX_MOTIONS = {prefix + key for prefix in "[]" for key in SYNTAX_MOTION_KINDS}
+NODE_BOUNDARY_MOTIONS = {"mb", "me"}
+SCREEN_MOTIONS = {"gj", "gk"}
+SUBWORD_MOTIONS = {"[w", "]w", "[W", "]W"}
+SYNTAX_SELECTION = {"o": "expand", "i": "shrink", "I": "children", "A": "siblings", "[": "previous", "]": "next"}
+GOTO_KEYS = {
+    "d": "definition", "D": "declaration", "y": "type-definition", "i": "implementation",
+    "m": "last-modified-buffer",
+}
+NUMBER_KEYS = {"<C-a>": "+", "<C-x>": "-"}
+PAGE_KEYS = {"<C-f>": "page_down", "<C-b>": "page_up", "<C-d>": "half_page_down", "<C-u>": "half_page_up"}
+VIEWPORT_MOTIONS = {"H", "M", "L"}
+VIEW_ALIGNMENT_KEYS = {"z": "center", "t": "top", "b": "bottom", "m": "horizontal-center"}
+VIEW_SCROLL_KEYS = {"j": "down", "k": "up"}
 NORMAL = {
     "i": "insert", "a": "append", "I": "insert_first", "A": "append_end",
     "o": "open_below", "O": "open_above", "x": "delete_char",
@@ -110,6 +127,7 @@ NORMAL = {
     "n": "next_search", "N": "previous_search",
     "*": "search_word", "#": "search_word",
     "<C-o>": "jump_older", "<C-i>": "jump_newer", "<Tab>": "jump_newer",
+    "<C-s>": "save_selection",
     "v": "visual_char", "V": "visual_line", "<C-v>": "visual_block",
     ".": "repeat_change",
     "Q": "place_cursor", "<C-l>": "clear_cursors",
@@ -189,6 +207,15 @@ class InputEngine:
                     return Command("insert_register", register=key)
                 if key != "<Esc>":
                     return None
+            elif self.prefix == "insert-control-g":
+                self.reset()
+                if key == "u":
+                    return Command("insert_undo_checkpoint")
+                if key != "<Esc>":
+                    return None
+            if key == "<C-g>":
+                self.prefix = "insert-control-g"
+                return None
             if key == "<C-r>":
                 self.prefix = "insert-register"
                 return None
@@ -202,7 +229,7 @@ class InputEngine:
 
         visual = mode.startswith("visual")
         if key == "<Esc>":
-            menu_pending = self.prefix in {"leader", "windows"}
+            menu_pending = self.prefix in {"leader", "windows", "windows-new"}
             self.reset()
             return Command("visual_exit") if visual and not menu_pending else None
         if self.prefix == "leader":
@@ -213,8 +240,15 @@ class InputEngine:
             return None
         if self.prefix == "windows":
             self.reset()
-            if key in WINDOW_KEYS:
+            if key == "n":
+                self.prefix = "windows-new"
+            elif key in WINDOW_KEYS:
                 return Command("window_command", text=WINDOW_KEYS[key])
+            return None
+        if self.prefix == "windows-new":
+            self.reset()
+            if key in SCRATCH_SPLIT_KEYS:
+                return Command("window_command", text=SCRATCH_SPLIT_KEYS[key])
             return None
         if self.prefix == "register":
             if key in TEXT_REGISTERS:
@@ -295,11 +329,11 @@ class InputEngine:
         if not self.prefix and key == "g":
             self.prefix = key
             return None
-        if not visual and not self.operator:
+        if not self.operator:
             if not self.prefix and key == "z":
                 self.prefix = "z"
                 return None
-            if self.prefix == "z" and key == "q":
+            if not visual and self.prefix == "z" and key == "q":
                 self.prefix = "zq"
                 return None
         if not self.prefix and key in {"[", "]"}:
@@ -321,6 +355,14 @@ class InputEngine:
             operation = "clipboard_yank"
         if prefix == "zq" and key == "n":
             return Command("mark_search_matches")
+        if visual and prefix == "z" and key == "*":
+            return Command("search_selection", text="word")
+        if visual and not operator and prefix == "g" and key in {"<C-n>", "<C-p>"}:
+            return Command("add_search_match", count, text="forward" if key == "<C-n>" else "backward")
+        if prefix == "z" and key in VIEW_ALIGNMENT_KEYS:
+            return Command("align_view", count, text=VIEW_ALIGNMENT_KEYS[key], counted=counted)
+        if prefix == "z" and key in VIEW_SCROLL_KEYS:
+            return Command("scroll_view", count, text=VIEW_SCROLL_KEYS[key])
         if prefix.startswith("find-"):
             if len(key) == 1 and key.isprintable():
                 return Command(operation or "motion", count, prefix[-1], key, counted, register)
@@ -329,24 +371,69 @@ class InputEngine:
             return Command(operation or "visual_object", count, prefix + key, counted=counted, register=register)
         if prefix == "m" and key in SYNTAX_SELECTION:
             return Command("syntax_node", text=SYNTAX_SELECTION[key])
+        if not visual and not operator and prefix == "g" and key == "f":
+            return Command("open_file_at_cursor")
         if not visual and not operator and prefix == "g" and key in GOTO_KEYS:
             return Command("leader_command", text=GOTO_KEYS[key])
+        if not operator and prefix == "g" and key == "a":
+            return Command("leader_command", text="character-info")
         if not operator and prefix == "g" and key == "Q":
             return Command("mark_visual_range" if visual else "restore_cursors")
-        if visual and not operator and prefix == "g" and key == "s":
-            return Command("select_matches_prompt")
+        if visual and not operator and prefix == "g" and key in {"s", "/", "K", "!"}:
+            return Command("visual_regex_prompt", text={"s": "select", "/": "split", "K": "keep", "!": "remove"}[key])
+        if visual and not operator and prefix == "g" and key == "S":
+            return Command("split_visual_lines")
+        if visual and not operator and prefix == "g" and key in {"m", "M"}:
+            return Command("merge_visual_ranges", text="all" if key == "m" else "touching")
+        if visual and not operator and prefix == "g" and key == ";":
+            return Command("collapse_visual_ranges")
+        if visual and not operator and prefix == "g" and key == ",":
+            return Command("keep_primary_selection")
+        if visual and not operator and prefix == "g" and key == "-":
+            return Command("activate_visual_range", text="remove")
+        if not visual and not operator and prefix == "g" and key in {"-", "+"}:
+            return Command("step_history", count, text=key)
+        if visual and not operator and prefix == "g" and key in {"O", ":"}:
+            return Command("visual_swap", text="forward" if key == ":" else "all")
+        if visual and not operator and prefix == "g" and key == "&":
+            return Command("align_visual_ranges", text="head")
+        if visual and not operator and prefix == "g" and key == " ":
+            return Command("join_visual_ranges", text="spaces")
+        if visual and not operator and prefix == "g" and key in {"(", ")"}:
+            return Command("rotate_selection_contents", count, text="forward" if key == ")" else "backward")
         if not operator and prefix == "g" and key == "v":
             return Command("reselect")
+        if not operator and prefix == "g" and key == ".":
+            return Command("jump_last_modification")
+        if not operator and prefix == "g" and key == "W":
+            return Command("start_word_jump")
+        if not operator and prefix == "g" and key == "A":
+            return Command("select_all")
+        if not operator and prefix == "g" and key == "X":
+            return Command("adjust_line_bounds", text="extend")
+        if not operator and prefix == "g" and key in {"H", "L"}:
+            return Command("adjust_line_bounds", count, text="above" if key == "H" else "below")
+        if not operator and prefix == "g" and key in {"{", "}"}:
+            return Command("adjust_line_bounds", count, text="select-above" if key == "{" else "select-below")
+        if visual and not operator and prefix == "g" and key == "<BS>":
+            return Command("adjust_line_bounds", text="shrink")
+        if not operator and prefix in {"[", "]"} and key == " ":
+            return Command("add_blank_lines", count, text="above" if prefix == "[" else "below", counted=counted)
+        if visual and not operator and prefix in {"[", "]"} and key == "Q":
+            return Command("activate_visual_range", text="first" if prefix == "[" else "last")
+        if visual and not operator and prefix in {"[", "]"} and key == "v":
+            return Command("copy_visual_ranges", count, text="above" if prefix == "[" else "below")
         if not visual and not operator and prefix in {"[", "]"} and key == "C":
             return Command("jump_cursor", count, text=prefix)
-        if not visual and not operator and prefix in {"[", "]"} and key == "c":
-            return Command("jump_hunk", count, text=prefix)
+        if not visual and not operator and prefix in {"[", "]"} and key in {"c", "G"}:
+            return Command("jump_hunk", count, text=prefix + key)
         if not visual and not operator and prefix in {"[", "]"} and key in {"d", "D"}:
             return Command("jump_diagnostic", count, text=prefix + key)
         if prefix:
-            motion = "gg" if prefix == key == "g" else ""
-            if prefix + key in SYNTAX_MOTIONS:
-                motion = prefix + key
+            sequence = prefix + key
+            motion = sequence if sequence in (
+                {"gg"} | SYNTAX_MOTIONS | NODE_BOUNDARY_MOTIONS | SCREEN_MOTIONS | SUBWORD_MOTIONS
+            ) else ""
         else:
             motion = MOTIONS.get(key, "")
         if operator:
@@ -355,6 +442,14 @@ class InputEngine:
             if motion:
                 return Command(operation, count, motion, counted=counted, register=register)
             return Command("invalid_motion")
+        if not prefix and key in NUMBER_KEYS:
+            return Command("adjust_number", count, text=NUMBER_KEYS[key], counted=counted)
+        if not prefix and (key == "~" or (visual and key in {"u", "U"})):
+            return Command("change_case", count, text=key, counted=counted)
+        if not prefix and key in PAGE_KEYS:
+            return Command("motion", count, PAGE_KEYS[key], counted=counted)
+        if not prefix and key in VIEWPORT_MOTIONS:
+            return Command("motion", count, key, counted=counted)
         if not prefix and register == "+":
             if visual and key == "y":
                 return Command("clipboard_yank")
@@ -369,6 +464,14 @@ class InputEngine:
                 return Command("visual_edit", count, text=VISUAL_EDITS[key], register=register)
             if key in {"o", "O"}:
                 return Command("visual_swap", text=key)
+            if key == "_":
+                return Command("trim_visual_ranges")
+            if key == "&":
+                return Command("align_visual_ranges")
+            if key == "J":
+                return Command("join_visual_ranges")
+            if key in {"(", ")"}:
+                return Command("activate_visual_range", count, text="forward" if key == ")" else "backward")
             if key == "<CR>":
                 motion = "next_line"
             if mode == "visual-block":
@@ -382,7 +485,8 @@ class InputEngine:
         if not prefix and not visual and key in {"D", "C"}:
             name = "delete" if key == "D" else "change"
             return Command(name, count, motion="$", counted=counted, register=register)
-        if not prefix and key in NORMAL and (not visual or key in {"v", "V", "<C-v>", "n", "N", "Q"}):
+        visual_keys = {"v", "V", "<C-v>", "n", "N", "Q", "<C-s>", "<C-o>", "<C-i>", "<Tab>"}
+        if not prefix and key in NORMAL and (not visual or key in visual_keys):
             return Command(NORMAL[key], count, text=key if key in {"*", "#"} else "",
                            counted=counted, register=register)
         if not prefix and key in {"/", "?", ":"}:

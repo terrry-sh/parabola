@@ -37,9 +37,14 @@ def dispatch(editor, request):
             result = editor.view_pane(*arguments)
         except KeyError:
             error = "No such window"
-    elif (method == "parabola.key" and isinstance(arguments, list) and len(arguments) == 1
-          and isinstance(arguments[0], str) and 0 < len(arguments[0]) <= 32):
-        editor.feed(arguments[0])
+    elif (method == "parabola.key" and isinstance(arguments, list) and len(arguments) in {1, 2, 3, 4}
+          and isinstance(arguments[0], str) and 0 < len(arguments[0]) <= 32
+          and (len(arguments) == 1 or valid_viewport_size(arguments[1]))
+          and (len(arguments) < 3 or type(arguments[2]) is int and 0 <= arguments[2] < arguments[1][0])
+          and (len(arguments) < 4 or type(arguments[3]) is int and arguments[3] >= 0)):
+        editor.feed(arguments[0], viewport_size=arguments[1] if len(arguments) >= 2 else None,
+                    viewport_cursor_row=arguments[2] if len(arguments) >= 3 else None,
+                    viewport_left=arguments[3] if len(arguments) == 4 else 0)
         result = {"closed": editor.closed}
     elif (method == "parabola.paste" and isinstance(arguments, list) and len(arguments) == 1
           and isinstance(arguments[0], str)):
@@ -48,6 +53,11 @@ def dispatch(editor, request):
     else:
         error = "Unknown method or invalid parameters"
     return [1, identifier, error, result]
+
+
+def valid_viewport_size(size):
+    return (isinstance(size, list) and len(size) == 2 and all(type(side) is int for side in size)
+            and 1 <= size[0] <= 500 and size[1] >= 1)
 
 
 def serve(editor, path):
@@ -143,8 +153,13 @@ class RemoteEditor:
     def view_pane(self, number, top, height):
         return self.call("parabola.pane_view", number, top, height)
 
-    def feed(self, key):
-        self.closed = self.call("parabola.key", key)["closed"]
+    def feed(self, key, *, viewport_size=None, viewport_cursor_row=None, viewport_left=0):
+        arguments = (key,) if viewport_size is None else (key, viewport_size)
+        if viewport_size is not None and viewport_cursor_row is not None:
+            arguments += (viewport_cursor_row,)
+            if viewport_left:
+                arguments += (viewport_left,)
+        self.closed = self.call("parabola.key", *arguments)["closed"]
 
     def paste(self, text):
         self.closed = self.call("parabola.paste", text)["closed"]

@@ -2,19 +2,16 @@
 
 import curses
 import sys
-from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass
 from functools import partial
-from itertools import chain
-from typing import NamedTuple
 
-from .block import line_width
-from .document import GRAPHEME, cell_width
+from .block import cell_bounds, line_width
+from .display import DisplayRow, display_cells, screen_cells, screen_column, wrap_rows
 from .input import MAX_PASTE_CHARS, Paste
 from .terminal_styles import TerminalStyles
-from .theme import HIGHLIGHT_SCOPES, load_theme
-from .windows import regions
+from .theme import HIGHLIGHT_SCOPES, highlight_scope_at, load_theme
+from .windows import pane_regions
 
 SPECIAL = {
     **{chr(code): f"<C-{chr(96 + code)}>" for code in range(1, 27)},
@@ -43,61 +40,6 @@ def key_event(key):
     return SPECIAL.get(key, key if isinstance(key, str) and key.isprintable() else None)
 
 
-def screen_cells(text, tab_width=8):
-    column = 0
-    for match in GRAPHEME.finditer(text):
-        grapheme = match[0]
-        width = cell_width(grapheme, column, tab_width)
-        if grapheme == "\t":
-            glyph = " " * width
-        elif any(ord(character) < 32 or 127 <= ord(character) < 160 for character in grapheme):
-            glyph = "�"
-        else:
-            glyph = grapheme
-        yield column, width, glyph, match.start()
-        column += width
-
-
-class DisplayCell(NamedTuple):
-    column: int
-    width: int
-    glyph: str
-    offset: int | None
-    document_column: int
-    scope: str | None = None
-
-
-def display_cells(text, tab_width, hints):
-    extra_width = document_end = 0
-    pending = iter(hints)
-    hint = next(pending, None)
-    # The last entry lets end-of-line hints share the same placement logic.
-    for column, width, glyph, offset in chain(screen_cells(text, tab_width), [(None, 0, "", len(text))]):
-        if column is None:
-            column = document_end
-        while hint is not None and hint[0] <= offset:
-            _, label, kind = hint
-            scope = "ui.virtual.inlay-hint" + (f".{kind}" if kind else "")
-            for _, label_width, label_glyph, _ in screen_cells(label, tab_width):
-                yield DisplayCell(column + extra_width, label_width, label_glyph, None, column, scope)
-                extra_width += label_width
-            hint = next(pending, None)
-        if width:
-            yield DisplayCell(column + extra_width, width, glyph, offset, column)
-        document_end = column + width
-
-
-def screen_column(text, offset, tab_width, hints=()):
-    if not hints:
-        return line_width(text[:offset], tab_width)
-    end = 0
-    for cell in display_cells(text, tab_width, hints):
-        if cell.offset is not None and cell.offset >= offset:
-            return cell.column
-        end = cell.column + cell.width
-    return end
-
-
 def add(screen, row, column, text, style=0):
     try:
         screen.addstr(row, column, text, style)
@@ -108,7 +50,7 @@ def add(screen, row, column, text, style=0):
 
 def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_width=8, spans=(),
               selection=None, block=None, marked=(), carets=(), diagnostics=(), origin=0, cells=None,
-              hints=(), finish_line=True):
+              hints=(), finish_line=True, labels=None):
     if fill:
         add(screen, row, origin, " " * width, styles.attr(*scopes))
     right = left + width
@@ -128,8 +70,7 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
             continue
         caret = "ui.cursor.secondary" if offset in carets else None
         diagnostic = "diagnostic" if any(start <= offset < stop for start, stop in diagnostics) else None
-        name = next((name for start, end, name in spans if start <= offset < end), None)
-        highlight = HIGHLIGHT_SCOPES.get(name, name)
+        highlight = highlight_scope_at(spans, offset)
         marked_scope = "ui.selection" if any(start <= offset < stop for start, stop in marked) else None
         if text[offset] == "\t" and (block is not None or column < left or eol > right):
             for cell in range(max(column, left), min(eol, right)):
@@ -141,6 +82,10 @@ def draw_line(screen, row, text, left, width, styles, *scopes, fill=False, tab_w
                     styles.attr(*scopes, highlight, diagnostic, selected_scope, caret))
             continue
         if column >= left and eol <= right:
+            if labels and (label := labels.get(offset)) is not None:
+                style = styles.attr(*scopes, "ui.menu", "ui.menu.selected")
+                add(screen, row, origin + column - left, label.ljust(size), style)
+                continue
             selected = selection is not None and selection[0] <= offset < selection[1]
             selected = selected or (block is not None and document_column < block_right
                                     and document_column + size > block_left)
@@ -172,6 +117,8 @@ class Viewport:
     top: int = 0
     left: int = 0
     wrap_skip: int = 0
+    alignment_sequence: int = 0
+    cursor_row: int = 0
 
     def follow(self, row, column, height, width):
         self.top = min(max(self.top, row - height + 1), row)
@@ -179,73 +126,27 @@ class Viewport:
         self.wrap_skip = 0
 
 
-@dataclass(frozen=True)
-class DisplayRow:
-    line: int
-    left: int
-    width: int
-    cells: list[DisplayCell] | None = None
-    continuation: int = 0
-    finish_line: bool = True
-
-
-def wrap_rows(line, text, width, tab_width, *, cursor_at_end=False, hints=()):
-    cells = list(display_cells(text, tab_width, hints))
-    starts = [cell.column for cell in cells]
-    edges = [0]
-    breaks = []
-    for column, size, glyph, offset, _, _ in cells:
-        end = column + size
-        if offset is not None and text[offset] == "\t":
-            edges.extend(range(column + 1, end))
-        edges.append(end)
-        if (glyph == " " if offset is None else text[offset] in " \t"):
-            breaks.append(end)
-    left = 0
-    length = edges[-1]
-    continuation = 0
-    while length - left > width:
-        limit = left + width
-        right = edges[bisect_right(edges, limit) - 1]
-        if right == left:
-            right = limit  # A glyph may be wider than a one-column terminal.
-        word_break = bisect_right(breaks, right)
-        if word_break:
-            boundary = breaks[word_break - 1]
-            if left < boundary and limit - boundary <= min(20, width // 4):
-                right = boundary
-        first = max(0, bisect_right(starts, left) - 1)
-        last = bisect_left(starts, right)
-        yield DisplayRow(line, left, right - left, cells[first:last], continuation, finish_line=False)
-        continuation += 1
-        left = right
-    first = max(0, bisect_right(starts, left) - 1)
-    extra_row = cursor_at_end and length - left == width
-    yield DisplayRow(line, left, width, cells[first:], continuation, finish_line=not extra_row)
-    if extra_row:
-        yield DisplayRow(line, length, width, [], continuation + 1)
+def wrapped_layout(state, top, width, cursor):
+    row, column = cursor
+    line = row - top
+    text = state["lines"][line]
+    tab_width = state["tab_width"]
+    hints = state.get("inlay_hints", [])
+    column_cell = screen_column(text, column, tab_width, hints[line] if hints else ())
+    gutter = int(bool(state.get("git_marks") and width > 1))
+    rows = []
+    cursor_row = 0
+    for index, text in enumerate(state["lines"]):
+        for fragment in wrap_rows(index, text, width - gutter, tab_width,
+                                  cursor_at_end=index == line and column == len(text),
+                                  hints=hints[index] if hints else ()):
+            if index == line and fragment.left <= column_cell:
+                cursor_row = len(rows)
+            rows.append(fragment)
+    return rows, cursor_row, min(width - 1, gutter + column_cell - rows[cursor_row].left)
 
 
 def wrapped_view(read_view, state, viewport, height, width):
-    def layout():
-        row, column = state["cursor"]
-        line = row - viewport.top
-        text = state["lines"][line]
-        tab_width = state["tab_width"]
-        hints = state.get("inlay_hints", [])
-        column_cell = screen_column(text, column, tab_width, hints[line] if hints else ())
-        gutter = int(bool(state.get("git_marks") and width > 1))
-        rows = []
-        cursor_row = 0
-        for index, text in enumerate(state["lines"]):
-            for fragment in wrap_rows(index, text, width - gutter, tab_width,
-                                      cursor_at_end=index == line and column == len(text),
-                                      hints=hints[index] if hints else ()):
-                if index == line and fragment.left <= column_cell:
-                    cursor_row = len(rows)
-                rows.append(fragment)
-        return rows, cursor_row, min(width - 1, gutter + column_cell - rows[cursor_row].left)
-
     viewport.left = 0
     while True:
         row = state["cursor"][0]
@@ -254,7 +155,7 @@ def wrapped_view(read_view, state, viewport, height, width):
             viewport.top, viewport.wrap_skip = top, 0
             state = read_view(top, height)
             continue
-        rows, cursor_row, cursor_column = layout()
+        rows, cursor_row, cursor_column = wrapped_layout(state, viewport.top, width, state["cursor"])
         first = min(max(viewport.wrap_skip, cursor_row - height + 1), cursor_row)
         first_row = rows[first]
         viewport.wrap_skip = first_row.continuation
@@ -264,17 +165,63 @@ def wrapped_view(read_view, state, viewport, height, width):
         state = read_view(viewport.top, height)
 
 
-def document_view(read_view, state, viewport, body, width):
+def viewport_line(read_view, state, top, row):
+    index = row - top
+    if not 0 <= index < len(state["lines"]):
+        state, index = read_view(row, 1), 0
+    hints = state.get("inlay_hints", [])
+    return state["lines"][index], state["tab_width"], hints[index] if hints else ()
+
+
+def align_viewport(read_view, state, viewport, height, width):
+    alignment = state.get("viewport_alignment")
+    if alignment is None or alignment["sequence"] == viewport.alignment_sequence:
+        return state
+    viewport.alignment_sequence = alignment["sequence"]
+    previous_top = viewport.top
+    anchor = alignment["cursor"]
+    placement = alignment["placement"]
+    if placement == "horizontal-center":
+        if not state.get("soft_wrap"):
+            row, offset = anchor
+            text, tab_width, hints = viewport_line(read_view, state, previous_top, row)
+            text_width = width - int(bool(state.get("git_marks") and width > 1))
+            column = screen_column(text, offset, tab_width, hints)
+            center = text_width // 2
+            if text[offset:offset + 1] != "\t":
+                start, end = cell_bounds(text, offset, tab_width)
+                center = min(center, max(0, text_width - (end - start)))
+            viewport.left = max(0, column - center)
+        return state
+    if isinstance(placement, int):
+        screen_row = min(placement, height - 1)
+    else:
+        screen_row = {
+            "top": 0, "center": (height - 1) // 2, "bottom": height - 1, "keep-row": min(viewport.cursor_row, height - 1),
+        }[placement]
+    top = max(0, anchor[0] - screen_row)
+    viewport.wrap_skip = 0
     if state.get("soft_wrap"):
-        return wrapped_view(read_view, state, viewport, body, width)
+        # Each preceding document line contributes at least one screen row.
+        # Start far enough back, then choose the exact rendered fragment.
+        probe = state if top == previous_top else read_view(top, height)
+        rows, anchor_row, _ = wrapped_layout(probe, top, width, anchor)
+        first = rows[max(0, anchor_row - screen_row)]
+        top += first.line
+        viewport.wrap_skip = first.continuation
+    viewport.top = top
+    return state if top == previous_top else read_view(top, height)
+
+
+def document_view(read_view, state, viewport, body, width):
+    state = align_viewport(read_view, state, viewport, body, width)
+    if state.get("soft_wrap"):
+        state, fragments, row, column = wrapped_view(read_view, state, viewport, body, width)
+        viewport.cursor_row = row
+        return state, fragments, row, column
     row, column = state["cursor"]
-    relative_row = row - viewport.top
-    cursor_state = state
-    if not 0 <= relative_row < len(state["lines"]):
-        cursor_state, relative_row = read_view(row, 1), 0
-    hints = cursor_state.get("inlay_hints", [])
-    cells = screen_column(cursor_state["lines"][relative_row], column,
-                          cursor_state["tab_width"], hints[relative_row] if hints else ())
+    text, tab_width, hints = viewport_line(read_view, state, viewport.top, row)
+    cells = screen_column(text, column, tab_width, hints)
     old_top = viewport.top
     gutter = int(bool(state.get("git_marks") and width > 1))
     viewport.follow(row, cells, body, width - gutter)
@@ -283,7 +230,8 @@ def document_view(read_view, state, viewport, body, width):
         if int(bool(state.get("git_marks") and width > 1)) != gutter:
             gutter = 1 - gutter
             viewport.follow(row, cells, body, width - gutter)
-    return state, None, row - viewport.top, gutter + cells - viewport.left
+    viewport.cursor_row = row - viewport.top
+    return state, None, viewport.cursor_row, gutter + cells - viewport.left
 
 
 DIFF_MARKS = {"insert": "+", "replace": "~", "delete": "−", "fold": "·"}
@@ -294,6 +242,7 @@ def draw_document(screen, state, viewport, body, width, styles, wrapped=None):
     selection = state.get("selection")
     marked = state.get("marked_selections", [])
     hints = state.get("inlay_hints", [])
+    labels = state.get("word_jump_labels", [])
     diagnostics = state.get("diagnostic_spans")
     marks = state.get("git_marks", [])
     gutter = int(bool(marks and width > 1))
@@ -318,7 +267,8 @@ def draw_document(screen, state, viewport, body, width, styles, wrapped=None):
                   marked=marked[index] if marked else (),
                   carets=carets.get(index + viewport.top, ()),
                   diagnostics=diagnostics[index] if diagnostics else (), origin=gutter, cells=fragment.cells,
-                  hints=hints[index] if hints else (), finish_line=fragment.finish_line)
+                  hints=hints[index] if hints else (), finish_line=fragment.finish_line,
+                  labels=dict(labels[index]) if labels else None)
     for screen_row in range(len(rows), body):
         add(screen, screen_row, gutter, "~", styles.attr("ui.virtual"))
 
@@ -553,9 +503,7 @@ def _run(screen, editor):
         layout = editor.pane_layout()
         active = layout["active"]
         buffers_by_pane = dict(layout["panes"])
-        boxes = list(regions(layout["layout"], body, width, gap=1)) if not layout["overlay"] else []
-        if not boxes or any(not rows or not columns for pane, _, _, rows, columns in boxes if pane is not None):
-            boxes = [(active, 0, 0, body, width)]
+        boxes = pane_regions(layout, body, width)
         _, y, x, rows, columns = next(box for box in boxes if box[0] == active)
         buffer = buffers_by_pane[active]
         viewport = viewports.setdefault((active, buffer), Viewport())
@@ -688,4 +636,5 @@ def _run(screen, editor):
         if isinstance(key, Paste):
             editor.paste(key.text)
         elif key is not None:
-            editor.feed(key)
+            cursor_row = viewport.cursor_row if changes is None and state.get("picker") is None else None
+            editor.feed(key, viewport_size=(body, width), viewport_cursor_row=cursor_row, viewport_left=viewport.left)

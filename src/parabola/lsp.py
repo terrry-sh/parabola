@@ -17,7 +17,7 @@ from time import monotonic, time_ns
 from urllib.parse import unquote, urlparse
 
 from .document import Document, character_column, disk_state, utf_units
-from .documentation import HelpPage, documentation_page, signature_page
+from .documentation import Documentation, documentation_page, signature_page
 from .languages import LANGUAGES, resolve_server
 from .project import Result, navigation_root, python_file_snapshot
 from .snippets import expand_snippet
@@ -130,13 +130,27 @@ def apply_changes(document, changes, cursor):
     return cursor
 
 
-def rename_offset(document, position, encoding):
+def checked_document_offset(document, position, encoding):
     row, column = position["line"], position["character"]
     if type(row) is not int or type(column) is not int or not 0 <= row < document.line_count:
-        raise ValueError("Invalid rename position")
+        raise ValueError("Invalid language server position")
     if not 0 <= column <= utf_units(document.line(row), encoding):
-        raise ValueError("Invalid rename column")
+        raise ValueError("Invalid language server column")
     return document_offset(document, position, encoding)
+
+
+def document_highlight_ranges(document, result, encoding):
+    if not isinstance(result, list):
+        return
+    for item in result:
+        try:
+            span = item["range"]
+            start = checked_document_offset(document, span["start"], encoding)
+            end = checked_document_offset(document, span["end"], encoding)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start < end:
+            yield start, end
 
 
 @dataclass
@@ -193,8 +207,8 @@ def rename_files(edit, server, opened, synced, requested_at):
             raise ValueError(f"{path} has unsaved edits that the rename server has not seen")
         ending = target.document.line_ending
         for item in edits:
-            start = rename_offset(target.document, item["range"]["start"], server.encoding)
-            end = rename_offset(target.document, item["range"]["end"], server.encoding)
+            start = checked_document_offset(target.document, item["range"]["start"], server.encoding)
+            end = checked_document_offset(target.document, item["range"]["end"], server.encoding)
             text = item["newText"]
             if not isinstance(text, str) or end < start:
                 raise ValueError(f"Invalid rename edit in {path}")
@@ -519,17 +533,6 @@ class Completion:
     manual: bool
     choices: list[Choice] = field(default_factory=list)
     selected: int | None = None
-
-
-@dataclass
-class Documentation:
-    kind: str
-    context: tuple[Document, int, int, str]
-    deadline: float | None
-    pages: list[HelpPage] = field(default_factory=list)
-    selected: int = 0
-    preferred: int = 0
-    scroll: int = 0
 
 
 @dataclass(frozen=True)
@@ -1088,10 +1091,7 @@ class LanguageServices:
             popup.scroll = 0
             return True
         if popup.kind == "hover":
-            if key in {"<C-u>", "<C-d>"} and popup.pages:
-                step = -4 if key == "<C-u>" else 4
-                lines = popup.pages[popup.selected].lines
-                popup.scroll = min(max(0, popup.scroll + step), len(lines) - 1)
+            if popup.scroll_key(key):
                 return True
             self.documentation = None
             return key == "<Esc>"
@@ -1166,14 +1166,7 @@ class LanguageServices:
 
     def documentation_view(self):
         popup = self.active_documentation()
-        if popup is None or not popup.pages:
-            return None
-        page = popup.pages[popup.selected]
-        return {
-            "kind": popup.kind, "lines": page.lines, "spans": page.spans,
-            "active": page.active, "scroll": popup.scroll, "server": page.server,
-            "selected": popup.selected, "count": len(popup.pages),
-        }
+        return popup.view() if popup is not None else None
 
     def request_code_actions(self, picker):
         generation = picker.generation
@@ -1433,13 +1426,15 @@ class LanguageServices:
                 self.report("Choose an available item with :pick N")
             return
         goto = GOTO_REQUESTS.get(command)
+        selecting_references = command == "select-references"
+        navigates = goto is not None or selecting_references
         selection = None
         if command == "format-selection":
             if self.editor.mode not in {"visual", "visual-line"}:
                 self.report("Select characters or lines to format")
                 return
             selection = self.editor._code_action_bounds()
-        elif self.editor.mode != "normal":
+        elif self.editor.mode != "normal" and not (selecting_references and self.editor.visual_anchor is not None):
             self.report("Return to Normal mode to run this language command")
             return
         if goto is not None:
@@ -1450,25 +1445,29 @@ class LanguageServices:
                 "format": ("formatting", "documentFormattingProvider"),
                 "format-selection": ("rangeFormatting", "documentRangeFormattingProvider"),
                 "fix": ("codeAction", "codeActionProvider"),
+                "select-references": ("documentHighlight", "documentHighlightProvider"),
             }[command]
         servers = self.servers
         if self.language == "python" and command in {"format", "format-selection", "fix"}:
             servers = sorted(servers, key=lambda server: server.name != "ruff")
-        server = next((item for item in servers if (item.capabilities or {}).get(capability)), None)
+        server = next((item for item in servers if (provider := (item.capabilities or {}).get(capability)) is True
+                       or isinstance(provider, dict)), None)
         if server is None:
             self.report(f"No ready language server for {command}; see :servers")
             return
         params = {"textDocument": {"uri": self.uri}}
         doc = self.editor.document
+        formatting = command in {"format", "format-selection"}
+        indent_style = self.editor.indent_style
         offset = self.editor.cursor
         if command == "complete":
             row, column = doc.coordinates(offset)
             offset = self.editor._horizontal(row, column, 1, insert=True)
         position = protocol_position(doc, offset, server.encoding)
-        if command == "complete" or goto is not None:
+        if command == "complete" or navigates:
             params["position"] = position
-        elif command in {"format", "format-selection"}:
-            params["options"] = {"tabSize": LANGUAGES[self.language].tab_width, "insertSpaces": True}
+        elif formatting:
+            params["options"] = {"tabSize": indent_style or self.editor.tab_width, "insertSpaces": bool(indent_style)}
             if selection is not None:
                 start, end = selection
                 params["range"] = {"start": protocol_position(doc, start, server.encoding),
@@ -1485,7 +1484,8 @@ class LanguageServices:
         revision = doc, doc.change_count
         activation = self.activation
         mode, cursor = self.editor.mode, self.editor.cursor
-        if goto is not None:
+        anchor, visual_session = self.editor.visual_anchor, self.editor.visual_session
+        if navigates:
             self.goto_request += 1
             self.choices = []
         request = self.goto_request
@@ -1493,7 +1493,7 @@ class LanguageServices:
         def complete_request(result):
             if self.editor.services is not self or self.activation != activation or self.editor.picker is not None:
                 return
-            if goto is not None and (request != self.goto_request or self.editor.cursor != cursor):
+            if navigates and (request != self.goto_request or self.editor.cursor != cursor):
                 return
             if command == "complete" and self.editor.cursor != cursor:
                 return
@@ -1501,8 +1501,17 @@ class LanguageServices:
             if revision != (current, current.change_count) or self.editor.mode != mode:
                 self.report("Document changed; run the language command again")
                 return
+            if formatting and indent_style != self.editor.indent_style:
+                self.report("Indent style changed; run the language command again")
+                return
             if selection is not None and selection != self.editor._code_action_bounds():
                 self.report("Selection changed; run the language command again")
+                return
+            if selecting_references and (
+                self.editor.visual_anchor != anchor or self.editor.visual_session is not visual_session
+                or self.editor.prompt or self.editor.word_jump is not None
+                or self.editor.input.prefix or self.editor.input.operator
+            ):
                 return
             try:
                 self.receive(command, server, position, result)
@@ -1535,6 +1544,11 @@ class LanguageServices:
                 self.apply_edits(result, encoding, formatting=True)
             else:
                 self.report("No formatting changes")
+        elif command == "select-references":
+            spans = document_highlight_ranges(self.editor.document, result, encoding)
+            count = self.editor._select_reference_ranges(spans)
+            self.report(f"{count} reference{'s' if count != 1 else ''} selected" if count
+                        else "No references in this buffer")
         elif command in GOTO_REQUESTS:
             entries = result if isinstance(result, list) else [result] if result else []
             choices = []

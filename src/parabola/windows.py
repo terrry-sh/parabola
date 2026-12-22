@@ -2,14 +2,29 @@
 
 
 def replace_pane(layout, pane, replacement):
+    return replace_panes(layout, {pane: replacement})
+
+
+def replace_panes(layout, replacements):
     if isinstance(layout, int):
-        return replacement if layout == pane else layout
+        return replacements.get(layout, layout)
     axis, first, second = layout
-    first = replace_pane(first, pane, replacement)
-    second = replace_pane(second, pane, replacement)
+    first = replace_panes(first, replacements)
+    second = replace_panes(second, replacements)
     if first is None or second is None:
         return second if first is None else first
     return axis, first, second
+
+
+def transpose_split(layout, pane):
+    """Flip the split immediately containing the pane, if any."""
+    if isinstance(layout, int):
+        return layout
+    axis, first, second = layout
+    if pane in (first, second):
+        axis = "horizontal" if axis == "vertical" else "vertical"
+        return axis, first, second
+    return axis, transpose_split(first, pane), transpose_split(second, pane)
 
 
 def regions(layout, height, width, *, gap=0, row=0, column=0):
@@ -32,6 +47,13 @@ def regions(layout, height, width, *, gap=0, row=0, column=0):
         if gap and above and below:
             yield None, row + above, column, gap, width
         yield from regions(second, below, width, gap=gap, row=row + above + gap, column=column)
+
+
+def pane_regions(layout, height, width):
+    boxes = list(regions(layout["layout"], height, width, gap=1)) if not layout["overlay"] else []
+    if not boxes or any(not rows or not columns for pane, _, _, rows, columns in boxes if pane is not None):
+        return [(layout["active"], 0, 0, height, width)]
+    return boxes
 
 
 def neighboring_pane(boxes, current, direction):

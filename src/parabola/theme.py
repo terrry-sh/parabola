@@ -33,6 +33,13 @@ HIGHLIGHT_SCOPES = {
 }
 
 
+def highlight_scope_at(spans, column):
+    for start, end, name in spans:
+        if start <= column < end:
+            return HIGHLIGHT_SCOPES.get(name, name)
+    return None
+
+
 def theme_name(value):
     if not isinstance(value, str) or not THEME_NAME.fullmatch(value):
         raise ValueError("Theme names must contain only letters, digits, hyphens, and underscores")

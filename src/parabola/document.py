@@ -1,11 +1,14 @@
 """Ropey-backed text, position conversion, and reversible transactions."""
 
 import os
+from bisect import bisect_left
+from codecs import lookup
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from stat import S_IMODE, S_ISREG
 from tempfile import NamedTemporaryFile
+from time import monotonic_ns
 
 import regex
 from wcwidth import wcswidth
@@ -13,6 +16,15 @@ from wcwidth import wcswidth
 from ._rope import Rope
 
 GRAPHEME = regex.compile(r"\X")
+
+
+def file_encoding(label):
+    try:
+        name = lookup(label).name
+        "".encode(name).decode(name)  # Reject codecs that do not support text I/O.
+    except (LookupError, UnicodeError) as error:
+        raise ValueError(f"Unknown or unsupported file encoding: {label}") from error
+    return name
 
 
 def utf_units(text, encoding):
@@ -58,16 +70,31 @@ class Change:
     start: int
     removed: str
     inserted: str
+    line_ending_edit: bool = False
 
 
 @dataclass
 class Transaction:
     before_cursor: int
-    after_cursor: int = 0
+    after_cursor: int | None = None
     changes: list[Change] = field(default_factory=list)
     revision: int = 0
     before_positions: dict[int, int] = field(default_factory=dict)
     after_positions: dict[int, int] = field(default_factory=dict)
+    before_line_endings: tuple[str, str] | None = None
+    after_line_endings: tuple[str, str] | None = None
+
+    @property
+    def edited(self):
+        return bool(self.changes) or self.after_line_endings is not None
+
+
+@dataclass
+class Revision:
+    transaction: Transaction | None
+    parent: int
+    timestamp: int
+    redo_child: int = 0
 
 
 @dataclass(eq=False)
@@ -78,19 +105,27 @@ class TrackedPosition:
     undoable: bool
 
 
+def _map_redo_cursor(cursor, start, end, inserted_length):
+    if cursor <= start:
+        return cursor
+    if cursor < end:
+        return start
+    return cursor + inserted_length - (end - start)
+
+
 class Document:
-    def __init__(self, text="", *, path=None, line_ending="\n", final_newline=False):
+    def __init__(self, text="", *, path=None, line_ending="\n", final_newline=False, encoding="utf-8"):
         self.rope = Rope(text)
         self.path = path
         self.disk_version = None
+        self.encoding = self.saved_encoding = file_encoding(encoding)
         self.line_ending = line_ending
         self.final_newline = final_newline
         self.final_ending = line_ending if final_newline else ""
-        self.undo_stack = []
-        self.redo_stack = []
+        self._history = [Revision(None, 0, monotonic_ns())]
+        self._revision = 0
         self.pending = None
         self.saved_revision = 0
-        self.next_revision = 1
         self.change_count = 0
         self._grouping = False
         self._group_transaction = None
@@ -99,14 +134,15 @@ class Document:
         self._next_position = 0
 
     @classmethod
-    def open(cls, path, *, must_exist=False):
+    def open(cls, path, *, must_exist=False, encoding="utf-8"):
         path = Path(path)
+        encoding = file_encoding(encoding)
         try:
             if not S_ISREG(path.stat().st_mode):
                 raise OSError(f"{path} is not a regular file")
             with path.open("rb") as stream:
                 version = disk_signature(os.fstat(stream.fileno()))
-                text = stream.read().decode("utf-8")
+                text = stream.read().decode(encoding)
                 if version != disk_signature(os.fstat(stream.fileno())):
                     raise OSError(f"{path} changed while reading")
         except FileNotFoundError:
@@ -119,15 +155,61 @@ class Document:
         trailing = "\r\n" if text.endswith("\r\n") else "\n" if text.endswith("\n") else ""
         if trailing:
             text = text[:-len(trailing)]
-        document = cls(text, path=path, line_ending=ending, final_newline=bool(trailing))
+        document = cls(text, path=path, line_ending=ending, final_newline=bool(trailing), encoding=encoding)
         document.final_ending = trailing
         document.disk_version = version
         return document
 
     @property
     def dirty(self):
-        revision = self.undo_stack[-1].revision if self.undo_stack else 0
-        return revision != self.saved_revision or bool(self.pending and self.pending.changes)
+        encoding_changed = self.disk_version is not None and self.encoding != self.saved_encoding
+        return (encoding_changed or self._revision != self.saved_revision
+                or bool(self.pending and self.pending.edited))
+
+    @property
+    def undo_stack(self):
+        transactions = []
+        revision = self._revision
+        while revision:
+            node = self._history[revision]
+            transactions.append(node.transaction)
+            revision = node.parent
+        return transactions[::-1]
+
+    @property
+    def redo_stack(self):
+        transactions = []
+        revision = self._history[self._revision].redo_child
+        while revision:
+            node = self._history[revision]
+            transactions.append(node.transaction)
+            revision = node.redo_child
+        return transactions[::-1]
+
+    @property
+    def last_edit_position(self):
+        transaction = self._history[self._revision].transaction
+        if transaction is None:
+            return None
+
+        cursor = transaction.before_cursor
+        edited_at_cursor = False
+        leftmost_start = leftmost_end = None
+        for change in transaction.changes:
+            start = change.start
+            old_end = start + len(change.removed)
+            new_end = start + len(change.inserted)
+            # Track the end of the edit at the original cursor, falling back
+            # to the leftmost edit. Each change uses the coordinates at that step.
+            if start <= cursor:
+                edited_at_cursor |= cursor <= old_end
+                cursor = new_end + max(0, cursor - old_end)
+            if leftmost_start is None or old_end < leftmost_start:
+                leftmost_start, leftmost_end = start, new_end
+            elif start <= leftmost_end:
+                leftmost_start = min(start, leftmost_start)
+                leftmost_end = new_end + max(0, leftmost_end - old_end)
+        return cursor if edited_at_cursor else leftmost_end
 
     @property
     def text(self):
@@ -179,52 +261,88 @@ class Document:
     def _position_snapshot(self):
         return {p.identifier: p.offset for p in self._positions if p.undoable}
 
-    def _move_positions(self, start, end, inserted_length):
+    def _move_positions(self, start, end, inserted_length, *, keep_start=False):
         delta = inserted_length - (end - start)
         for position in self._positions:
-            if position.offset < start or (position.offset == start and not position.right):
+            if position.offset < start or (position.offset == start and (keep_start or not position.right)):
                 continue
             if position.offset >= end:
                 position.offset += delta
             else:
                 position.offset = start + (inserted_length if position.right else 0)
 
-    def replace(self, start, end, text):
+    def replace(self, start, end, text, *, line_ending_edit=False):
         if self.pending is None:
             raise RuntimeError("an edit requires an open transaction")
         removed = self.rope.slice(start, end)
         if removed != text:
-            self.rope.replace(start, end, text)
-            self._move_positions(start, end, len(text))
-            self.pending.changes.append(Change(start, removed, text))
+            self.rope.replace(start, end, text, update_syntax=not line_ending_edit)
+            self._move_positions(start, end, len(text), keep_start=line_ending_edit)
+            self.pending.changes.append(Change(start, removed, text, line_ending_edit))
+            if self.pending.after_cursor is not None:
+                self.pending.after_cursor = _map_redo_cursor(self.pending.after_cursor, start, end, len(text))
             self.change_count += 1
+
+    def set_line_ending(self, ending):
+        if ending not in {"\n", "\r\n"}:
+            raise ValueError("Expected LF or CRLF")
+        if self.pending is None:
+            raise RuntimeError("an edit requires an open transaction")
+        for row in range(self.line_count - 2, -1, -1):
+            old_ending = "\r\n" if self.rope.line(row).endswith("\r\n") else "\n"
+            if old_ending != ending:
+                end = self.line_start(row + 1)
+                self.replace(end - len(old_ending), end, ending, line_ending_edit=True)
+        current = self.line_ending, self.final_ending or self.line_ending
+        target = ending, ending
+        if current != target:
+            if self.pending.before_line_endings is None:
+                self.pending.before_line_endings = current
+            self.pending.after_line_endings = target
+            self._restore_line_endings(target)
+            self.change_count += 1
+
+    def _restore_line_endings(self, endings):
+        if endings is not None:
+            self.line_ending, final_style = endings
+            # A save can add a final newline independently of edit history.
+            if self.final_newline:
+                self.final_ending = final_style
 
     def commit(self, cursor):
         if self._defer_commit:
             return
         transaction, self.pending = self.pending, None
-        if transaction is not None and transaction.changes:
+        if transaction is not None and transaction.edited:
             transaction.after_positions = self._position_snapshot()
             if self._group_transaction is not None:
                 group = self._group_transaction
                 # Redo revisits the first edit, even if later edits moved it.
                 for change in transaction.changes:
-                    if group.after_cursor > change.start:
-                        end = change.start + len(change.removed)
-                        if group.after_cursor < end:
-                            group.after_cursor = change.start
-                        else:
-                            group.after_cursor += len(change.inserted) - len(change.removed)
+                    end = change.start + len(change.removed)
+                    group.after_cursor = _map_redo_cursor(group.after_cursor, change.start, end, len(change.inserted))
                 group.changes.extend(transaction.changes)
                 group.after_positions = transaction.after_positions
+                if transaction.after_line_endings is not None:
+                    if group.before_line_endings is None:
+                        group.before_line_endings = transaction.before_line_endings
+                    group.after_line_endings = transaction.after_line_endings
                 return
-            transaction.after_cursor = cursor
-            transaction.revision = self.next_revision
-            self.next_revision += 1
-            self.undo_stack.append(transaction)
-            self.redo_stack.clear()
+            if transaction.after_cursor is None:
+                transaction.after_cursor = cursor
+            transaction.revision = len(self._history)
+            self._history[self._revision].redo_child = transaction.revision
+            self._history.append(Revision(transaction, self._revision, monotonic_ns()))
+            self._revision = transaction.revision
             if self._grouping:
                 self._group_transaction = transaction
+
+    def checkpoint(self, redo_cursor, next_cursor):
+        """End the current undo block, even during grouped playback."""
+        self.commit(redo_cursor)
+        self._group_transaction = None
+        self.begin(next_cursor)
+        self.pending.after_cursor = next_cursor
 
     @contextmanager
     def defer_commit(self):
@@ -238,7 +356,7 @@ class Document:
 
     @contextmanager
     def group_changes(self):
-        """Join commits made by one playback, until an explicit undo, redo, or save."""
+        """Join commits made by one playback, until undo, redo, a save, or a checkpoint."""
         self._grouping = True
         try:
             yield
@@ -248,31 +366,68 @@ class Document:
 
     def undo(self):
         self._group_transaction = None
-        if not self.undo_stack:
+        if not self._revision:
             return None
-        transaction = self.undo_stack.pop()
+        return self._undo_revision()
+
+    def _undo_revision(self):
+        node = self._history[self._revision]
+        transaction = node.transaction
         for change in reversed(transaction.changes):
             end = change.start + len(change.inserted)
-            self.rope.replace(change.start, end, change.removed)
-            self._move_positions(change.start, end, len(change.removed))
+            self.rope.replace(change.start, end, change.removed, update_syntax=not change.line_ending_edit)
+            self._move_positions(change.start, end, len(change.removed), keep_start=change.line_ending_edit)
+        self._restore_line_endings(transaction.before_line_endings)
         self._restore_positions(transaction.before_positions)
-        self.redo_stack.append(transaction)
+        self._history[node.parent].redo_child = self._revision
+        self._revision = node.parent
         self.change_count += 1
         return transaction.before_cursor
 
     def redo(self):
         self._group_transaction = None
-        if not self.redo_stack:
+        child = self._history[self._revision].redo_child
+        if not child:
             return None
-        transaction = self.redo_stack.pop()
+        return self._redo_revision(child)
+
+    def _redo_revision(self, revision):
+        transaction = self._history[revision].transaction
         for change in transaction.changes:
             end = change.start + len(change.removed)
-            self.rope.replace(change.start, end, change.inserted)
-            self._move_positions(change.start, end, len(change.inserted))
+            self.rope.replace(change.start, end, change.inserted, update_syntax=not change.line_ending_edit)
+            self._move_positions(change.start, end, len(change.inserted), keep_start=change.line_ending_edit)
+        self._restore_line_endings(transaction.after_line_endings)
         self._restore_positions(transaction.after_positions)
-        self.undo_stack.append(transaction)
+        self._history[self._revision].redo_child = revision
+        self._revision = revision
         self.change_count += 1
         return transaction.after_cursor
+
+    def travel_history(self, *, steps=0, seconds=0):
+        self._group_transaction = None
+        newest = len(self._history) - 1
+        if seconds:
+            instant = self._history[self._revision].timestamp + seconds * 1_000_000_000
+            target = min(bisect_left(self._history, instant, key=lambda node: node.timestamp), newest)
+            if target and instant - self._history[target - 1].timestamp < self._history[target].timestamp - instant:
+                target -= 1
+        else:
+            target = min(max(self._revision + steps, 0), newest)
+
+        cursor = None
+        forward = []
+        # Every parent predates its children. Walk back from the newer node
+        # until both sides reach their shared ancestor, then replay the target branch.
+        while self._revision != target:
+            if self._revision > target:
+                cursor = self._undo_revision()
+            else:
+                forward.append(target)
+                target = self._history[target].parent
+        for revision in reversed(forward):
+            cursor = self._redo_revision(revision)
+        return cursor
 
     def _restore_positions(self, snapshot):
         for position in self._positions:
@@ -306,13 +461,17 @@ class Document:
             mode = S_IMODE(destination_mode) & 0o777
             if not mode & 0o222 or not os.access(destination, os.W_OK):
                 raise PermissionError(f"{destination} is read-only")
+        try:
+            data = ((self.text if text is None else text) + trailing).encode(self.encoding)
+        except UnicodeEncodeError as error:
+            raise ValueError(f"Cannot write {path} as {self.encoding}: {error}") from error
         temporary = None
         try:
             with NamedTemporaryFile(dir=destination.parent, prefix=".parabola-", delete=False) as stream:
                 temporary = Path(stream.name)
                 if mode is not None:
                     os.fchmod(stream.fileno(), mode)
-                stream.write(((self.text if text is None else text) + trailing).encode("utf-8"))
+                stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
                 if saving_as or (not force and self.disk_version is None):
@@ -333,5 +492,6 @@ class Document:
         self.mark_saved()
 
     def mark_saved(self):
-        self.saved_revision = self.undo_stack[-1].revision if self.undo_stack else 0
+        self.saved_revision = self._revision
+        self.saved_encoding = self.encoding
         self._group_transaction = None

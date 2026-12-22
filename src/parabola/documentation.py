@@ -1,4 +1,4 @@
-"""Render LSP documentation into terminal text and style spans."""
+"""Render documentation and local inspection popups into terminal text and style spans."""
 
 from dataclasses import dataclass, field
 
@@ -25,6 +25,34 @@ class HelpPage:
             self.spans.append([])
         self.lines.extend(other.lines)
         self.spans.extend(other.spans)
+
+
+@dataclass
+class Documentation:
+    kind: str
+    context: tuple[Document, int, int, str]
+    deadline: float | None
+    pages: list[HelpPage] = field(default_factory=list)
+    selected: int = 0
+    preferred: int = 0
+    scroll: int = 0
+
+    def scroll_key(self, key):
+        if key not in {"<C-u>", "<C-d>"} or not self.pages:
+            return False
+        step = -4 if key == "<C-u>" else 4
+        self.scroll = min(max(0, self.scroll + step), len(self.pages[self.selected].lines) - 1)
+        return True
+
+    def view(self):
+        if not self.pages:
+            return None
+        page = self.pages[self.selected]
+        return {
+            "kind": self.kind, "lines": page.lines, "spans": page.spans,
+            "active": page.active, "scroll": self.scroll, "server": page.server,
+            "selected": self.selected, "count": len(self.pages),
+        }
 
 
 def code_page(text, language):

@@ -8,11 +8,12 @@ use ropey::Rope;
 use tree_house::highlighter::{Highlight, Highlighter};
 use tree_house::text_object::{CapturedNode, TextObjectQuery};
 use tree_house::{InjectionLanguageMarker, Language, LanguageConfig, LanguageLoader, Syntax};
-use tree_house_bindings::{Grammar, InactiveQueryCursor, InputEdit, Point, Query};
+use tree_house_bindings::{Grammar, InactiveQueryCursor, InputEdit, Node, Point, Query};
 
 const PYTHON: Language = Language(0);
 const COMMENT: Language = Language(1);
 const REGEX: Language = Language(2);
+const LANGUAGE_NAMES: [&str; 3] = ["python", "comment", "regex"];
 const PARSE_TIMEOUT: Duration = Duration::from_millis(100);
 
 // Map Helix's hierarchical capture names onto the styles exposed by Parabola.
@@ -152,6 +153,7 @@ pub fn update(syntax: &mut Syntax, rope: &Rope, edit: InputEdit) -> Result<(), t
 
 pub type Spans = Vec<Vec<(usize, usize, &'static str)>>;
 pub type CharRange = (usize, usize);
+pub type SubtreeNode = (usize, Option<String>, String, bool);
 
 fn parsed<'a>(
     syntax: &'a mut Option<Result<Syntax, tree_house::Error>>,
@@ -208,6 +210,160 @@ pub fn text_objects(
     Ok(ranges)
 }
 
+fn named_node(syntax: &Syntax, start: u32, end: u32) -> Node<'_> {
+    let root = syntax.tree().root_node();
+    root.named_descendant_for_byte_range(start, end)
+        .unwrap_or(root)
+}
+
+pub fn scopes(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    offset: usize,
+) -> PyResult<Vec<String>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(Vec::new());
+    };
+    let byte = rope.char_to_byte(offset) as u32;
+    let node = syntax
+        .tree()
+        .root_node()
+        .descendant_for_byte_range(byte, byte);
+    let mut scopes: Vec<_> = std::iter::successors(node, Node::parent)
+        .map(|node| node.kind().to_owned())
+        .collect();
+    scopes.reverse();
+    Ok(scopes)
+}
+
+pub fn layers(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    offset: usize,
+) -> PyResult<Vec<&'static str>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(Vec::new());
+    };
+    let byte = rope.char_to_byte(offset) as u32;
+    Ok(syntax
+        .layers_for_byte_range(byte, byte)
+        .map(|layer| LANGUAGE_NAMES[syntax.layer(layer).language.idx()])
+        .collect())
+}
+
+pub fn subtree(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    start: usize,
+    end: usize,
+) -> PyResult<Vec<SubtreeNode>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(Vec::new());
+    };
+    let start = rope.char_to_byte(start) as u32;
+    let end = rope.char_to_byte(end) as u32;
+    let Some(node) = syntax.descendant_for_byte_range(start, end) else {
+        return Ok(Vec::new());
+    };
+    let mut cursor = node.walk();
+    let mut depth = 0;
+    let mut nodes = Vec::new();
+    loop {
+        let node = cursor.node();
+        nodes.push((
+            depth,
+            cursor.field_name().map(str::to_owned),
+            node.kind().to_owned(),
+            node.is_named(),
+        ));
+        if cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        while depth > 0 && !cursor.goto_next_sibling() {
+            cursor.goto_parent();
+            depth -= 1;
+        }
+        if depth == 0 {
+            return Ok(nodes);
+        }
+    }
+}
+
+pub fn named_children(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    start: usize,
+    end: usize,
+    siblings: bool,
+) -> PyResult<Vec<CharRange>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(Vec::new());
+    };
+    let start = rope.char_to_byte(start) as u32;
+    let end = rope.char_to_byte(end) as u32;
+    let node = if siblings {
+        // Punctuation belongs to the same sibling group as the named nodes.
+        let root = syntax.tree().root_node();
+        let node = root.descendant_for_byte_range(start, end).unwrap_or(root);
+        let Some(parent) = std::iter::successors(node.parent(), Node::parent)
+            .find(|parent| parent.child_count() > 1)
+        else {
+            return Ok(Vec::new());
+        };
+        parent
+    } else {
+        named_node(syntax, start, end)
+    };
+    Ok(node
+        .children()
+        .filter(|child| child.is_named() && child.start_byte() < child.end_byte())
+        .map(|child| {
+            (
+                rope.byte_to_char(child.start_byte() as usize),
+                rope.byte_to_char(child.end_byte() as usize),
+            )
+        })
+        .collect())
+}
+
+pub fn enclosing_nodes(
+    syntax: &mut Option<Result<Syntax, tree_house::Error>>,
+    rope: &Rope,
+    start: usize,
+    end: usize,
+) -> PyResult<Vec<CharRange>> {
+    let Some(syntax) = parsed(syntax, rope)? else {
+        return Ok(Vec::new());
+    };
+    let node = named_node(
+        syntax,
+        rope.char_to_byte(start) as u32,
+        rope.char_to_byte(end) as u32,
+    );
+    Ok(std::iter::successors(Some(node), Node::parent)
+        .filter(|node| node.is_named() && node.start_byte() < node.end_byte())
+        .map(|node| {
+            (
+                rope.byte_to_char(node.start_byte() as usize),
+                rope.byte_to_char(node.end_byte() as usize),
+            )
+        })
+        .collect())
+}
+
+fn named_sibling<'tree>(node: Node<'tree>, action: &str) -> Option<Node<'tree>> {
+    let sibling_of: fn(&Node<'tree>) -> Option<Node<'tree>> = match action {
+        "previous" => Node::prev_named_sibling,
+        "next" => Node::next_named_sibling,
+        _ => return None,
+    };
+    std::iter::successors(Some(node), Node::parent).find_map(|ancestor| {
+        std::iter::successors(sibling_of(&ancestor), sibling_of)
+            .find(|sibling| sibling.start_byte() < sibling.end_byte())
+    })
+}
+
 pub fn named_selection(
     syntax: &mut Option<Result<Syntax, tree_house::Error>>,
     rope: &Rope,
@@ -220,10 +376,7 @@ pub fn named_selection(
     };
     let start = rope.char_to_byte(start) as u32;
     let end = rope.char_to_byte(end) as u32;
-    let root = syntax.tree().root_node();
-    let mut node = root
-        .named_descendant_for_byte_range(start, end)
-        .unwrap_or(root);
+    let mut node = named_node(syntax, start, end);
     if action == "expand" {
         while node.start_byte() == start && node.end_byte() == end {
             let Some(parent) = node.parent() else {
@@ -232,12 +385,7 @@ pub fn named_selection(
             node = parent;
         }
     } else {
-        let sibling = match action {
-            "previous" => node.prev_named_sibling(),
-            "next" => node.next_named_sibling(),
-            _ => None,
-        };
-        let Some(sibling) = sibling else {
+        let Some(sibling) = named_sibling(node, action) else {
             return Ok(None);
         };
         node = sibling;

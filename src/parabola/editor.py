@@ -6,11 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import groupby
+from itertools import chain, groupby, product, zip_longest
+from os import X_OK, access
 from os.path import commonprefix
 from pathlib import Path
 from shlex import split
 from stat import S_ISREG
+from string import ascii_lowercase
 from time import monotonic
 
 import regex
@@ -25,26 +27,47 @@ from .block import (
 )
 from .changes import Changes, Diff, Repository, display_path
 from .config import Config
-from .document import GRAPHEME, Document, TrackedPosition, cell_width, disk_state
+from .display import DisplayRow, display_cells, screen_column, wrap_rows
+from .document import (
+    GRAPHEME,
+    Document,
+    TrackedPosition,
+    cell_width,
+    disk_state,
+    file_encoding,
+)
+from .documentation import Documentation, code_page
 from .editing import (
     AUTO_PAIRS,
     PYTHON_CONTEXT_LINES,
     VISUAL_RANGE,
+    clipboard_command,
     clipboard_text,
     delimiter_bounds,
+    file_reference_at,
+    integer_edit,
     leading_indent,
     line_brackets,
     match_bracket,
+    parse_history_distance,
     parse_substitute,
     python_indent,
+    reflow_edits,
 )
 from .input import (
     DELIMITERS,
     MAX_PASTE_CHARS,
+    NODE_BOUNDARY_MOTIONS,
+    PAGE_KEYS,
     PAIR_OBJECTS,
+    SCREEN_MOTIONS,
+    SUBWORD_MOTIONS,
     SYNTAX_KINDS,
+    SYNTAX_MOTION_KINDS,
     SYNTAX_MOTIONS,
     SYNTAX_OBJECTS,
+    TEXT_REGISTERS,
+    VIEWPORT_MOTIONS,
     VISUAL_LEADER_COMMANDS,
     WORD_OBJECTS,
     Command,
@@ -71,29 +94,57 @@ from .project import (
     navigation_root,
 )
 from .snippets import TRANSFORM_TIMEOUT, Tabstop, update_tabstops
-from .syntax import PythonStructure, RustStructure, TreeStructure
-from .theme import load_theme
-from .windows import neighboring_pane, regions, replace_pane
+from .syntax import PythonStructure, RustStructure, TreeStructure, format_subtree
+from .theme import highlight_scope_at, load_theme
+from .windows import (
+    neighboring_pane,
+    pane_regions,
+    regions,
+    replace_pane,
+    replace_panes,
+    transpose_split,
+)
 
 KEYWORD = regex.compile(r"\w")
 SELECT_MATCHES_PROMPT = "Select regex: "
+SPLIT_MATCHES_PROMPT = "Split regex: "
+KEEP_MATCHES_PROMPT = "Keep regex: "
+REMOVE_MATCHES_PROMPT = "Remove regex: "
+VISUAL_REGEX_PROMPTS = {
+    "select": SELECT_MATCHES_PROMPT, "split": SPLIT_MATCHES_PROMPT,
+    "keep": KEEP_MATCHES_PROMPT, "remove": REMOVE_MATCHES_PROMPT,
+}
 EMOJI = regex.compile(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]")
 CHANGE_COMMANDS = {
     "insert", "append", "insert_first", "append_end", "open_above", "open_below",
     "change", "delete", "delete_char", "put", "put_before", "visual_edit",
     "indent", "unindent", "comment", "line_edit", "block_comment", "surround", "clipboard_put",
-    "join", "replace_char", "paste_text",
+    "join", "join_visual_ranges", "replace_char", "paste_text", "adjust_number", "add_blank_lines", "change_case",
 }
-VISUAL_CHANGES = {"visual_edit", "line_edit", "block_comment", "surround", "clipboard_put", "paste_text"}
+VISUAL_CHANGES = {
+    "visual_edit", "line_edit", "block_comment", "surround", "clipboard_put", "paste_text", "adjust_number",
+    "add_blank_lines", "change_case", "join_visual_ranges",
+}
 VISUAL_SELECTION_COMMANDS = {
-    "visual_char", "visual_line", "visual_block", "visual_swap", "visual_object", "motion", "syntax_node",
+    "visual_char", "visual_line", "visual_block", "visual_swap", "visual_object", "motion", "syntax_node", "select_all",
+    "adjust_line_bounds",
 }
 LINE_EDITS = {"indent", "unindent", "comment", "block_comment"}
 CURSOR_EDITS = {
     "insert", "append", "insert_first", "append_end", "change", "delete", "delete_char", "replace_char",
 }
 FIND_MOTIONS = {"f", "F", "t", "T", ";", ","}
-RELATIVE_MOTIONS = {"h", "j", "k", "l", "w", "W", "b", "B", "e", "E", "0", "^", "$"} | FIND_MOTIONS
+PAGE_MOTIONS = set(PAGE_KEYS.values())
+PARAGRAPH_MOTIONS = {"{", "}"}
+# Vim's default paragraph and section macros, including two one-letter forms.
+PARAGRAPH_MACROS = {
+    "IP", "LP", "PP", "QP", "P ", "TP", "HP", "LI", "Pp", "Lp", "It", "pp", "lp", "ip", "bp",
+    "SH", "NH", "H ", "HU", "nh", "sh",
+}
+WORD_START_TO_END = {"w": "e", "W": "E", "]w": "]W"}
+WORD_END_MOTIONS = {*WORD_START_TO_END.values(), "[W"}
+WORD_MOTIONS = {"w", "W", "b", "B", "e", "E"} | SUBWORD_MOTIONS
+RELATIVE_MOTIONS = {"h", "j", "k", "l", "0", "^", "$", "|"} | WORD_MOTIONS | FIND_MOTIONS | SCREEN_MOTIONS
 MACRO_KEYS = 100_000
 MACRO_DEPTH = 20
 
@@ -108,11 +159,23 @@ def word_class(grapheme, big):
     return "word" if KEYWORD.match(grapheme) else "punctuation"
 
 
-def word_runs(line, big):
-    for kind, matches in groupby(GRAPHEME.finditer(line), key=lambda match: word_class(match[0], big)):
-        for index, last in enumerate(matches):
-            if index == 0:
-                first = last
+def word_runs(line, big, *, keywords_only=False, subwords=False):
+    def classify(match):
+        if subwords and match[0][0] == "_":
+            return "separator"
+        return word_class(match[0], big)
+
+    for kind, matches in groupby(GRAPHEME.finditer(line), key=classify):
+        if kind == "separator" or (keywords_only and kind != "word"):
+            continue
+        last = None
+        for match in matches:
+            if last is None:
+                first = match
+            elif subwords and kind == "word" and last[0][0].islower() and match[0][0].isupper():
+                yield first.start(), last.end(), last.start(), False
+                first = match
+            last = match
         yield first.start(), last.end(), last.start(), kind == "blank"
 
 
@@ -140,11 +203,18 @@ class MarkedSelection:
     bounds: tuple[int, int, int, int]
 
 
+@dataclass(frozen=True)
+class ScreenGoal:
+    column: int
+    width: int
+    revision: int
+
+
 @dataclass
 class Caret:
     position: TrackedPosition
     register: Register = field(default_factory=Register)
-    column: int | float | None = None
+    column: int | float | ScreenGoal | None = None
     insert_start: TrackedPosition | None = None
     insert_count: int = 1
     autoindent: str = ""
@@ -174,7 +244,8 @@ class VisualExtent:
 class VisualSession:
     origin: int
     commands: list[Command] | None = field(default_factory=list)
-    node_history: list[tuple[int, int | None, str, int | float | None]] = field(default_factory=list)
+    node_history: list[tuple[int, int | None, str, int | float | ScreenGoal | None]] = field(default_factory=list)
+    active_range_slot: int = 0
 
 
 @dataclass(frozen=True)
@@ -247,7 +318,7 @@ class MacroPlayback:
 class BufferView:
     document: Document
     position: TrackedPosition | None = None
-    goal_column: int | float | None = None
+    goal_column: int | float | ScreenGoal | None = None
     extra_cursors: list[Caret] = field(default_factory=list)
     follow_cursors: bool = False
     previous_cursors: tuple[TrackedPosition, list[Caret]] | None = None
@@ -284,6 +355,15 @@ class Buffer:
     last_selection: LastSelection | None = None
     highlighting: Highlighting | None = None
     syntax: SyntaxTree | None = None
+    departure_change_count: int = 0
+    indent_style: int | None = None  # Language default, tabs (0), or spaces per level.
+
+
+@dataclass(frozen=True)
+class ViewAlignment:
+    sequence: int
+    placement: str | int
+    position: TrackedPosition
 
 
 @dataclass
@@ -291,6 +371,19 @@ class Pane:
     buffer: Buffer
     views: dict[int, BufferView] = field(default_factory=dict)
     alternate: int | None = None
+    last_modified: tuple[int, ...] = ()
+    alignments: dict[int, ViewAlignment] = field(default_factory=dict)
+
+
+@dataclass
+class JumpSelection:
+    mode: str
+    anchor: TrackedPosition | None
+    origin: TrackedPosition | None
+    carets: list[Caret]
+    to_eol: bool
+    follow_cursors: bool
+    active_range_slot: int
 
 
 @dataclass
@@ -298,6 +391,7 @@ class Jump:
     buffer: Buffer
     position: TrackedPosition
     byte_column: int | None
+    selection: JumpSelection | None = None
 
     @property
     def row(self):
@@ -312,20 +406,40 @@ class Jump:
         return document.byte_offset(row, min(self.byte_column, len(document.line(row).encode())))
 
 
+@dataclass(frozen=True)
+class WordJumpTarget:
+    row: int
+    start: int
+    second: int
+    last: int
+
+
+@dataclass
+class WordJump:
+    revision: int
+    targets: dict[str, WordJumpTarget]
+    prefix: str = ""
+
+
 class Editor:
     def __init__(self, document=None, config=None, *, enable_languages=False, root=None):
         self.config = config if config is not None else Config()
         self.theme = load_theme(self.config.theme, self.config.theme_directory)
         self.soft_wrap = self.config.soft_wrap
         self.inlay_hints = self.config.inlay_hints
+        self.cwd = Path.cwd()
+        self._previous_cwd: Path | None = None
+        self._directory_stack: list[Path] = []
         self._buffers: dict[int, Buffer] = {}
         self._next_buffer = 1
         self._buffer = self._add_buffer(document if document is not None else Document())
         self._pane_id = self._layout = 1
         self._next_pane = 2
         self._panes = {1: Pane(self._buffer)}
+        self._view_alignment_sequence = 0
         self._jumps: list[Jump] = []
         self._jump_index = 0
+        self.word_jump: WordJump | None = None
         self.root = Path(root).resolve() if root is not None else navigation_root(self.document.path)
         repository_root = git_root(self.root)
         self.git = Repository(repository_root) if repository_root is not None else None
@@ -358,6 +472,9 @@ class Editor:
         self.search_forward = True
         self.last_find = None
         self.goal_column = None
+        self.viewport_size = None
+        self.viewport_left = 0
+        self._viewport_cursor = None
         self.insert_start = 0
         self.insert_count = 1
         self.insert_linewise = False
@@ -383,8 +500,10 @@ class Editor:
         return self._buffer.document
 
     def _add_buffer(self, document, path_key=None):
-        if path_key is None and document.path is not None:
-            path_key = Path(document.path).resolve()
+        if document.path is not None:
+            document.path = self.cwd / Path(document.path)
+            if path_key is None:
+                path_key = document.path.resolve()
         number = self._next_buffer
         self._next_buffer += 1
         buffer = Buffer(number, document, path_key)
@@ -392,6 +511,7 @@ class Editor:
         return buffer
 
     def _setup_language(self):
+        self._subtree_popup: Documentation | None = None
         self.language = detect(self.document.path, self.document.line(0))
         if self.language == "python":
             self.structure = PythonStructure(self.document)
@@ -432,12 +552,17 @@ class Editor:
         if services is None and language is not None:
             self.workspaces.attach(buffer, language)
 
-    def open_path(self, path, *, activate=True, must_exist=False):
-        path = Path(path).expanduser()
+    def open_path(self, path, *, activate=True, must_exist=False, encoding=None):
+        path = self.cwd / Path(path).expanduser()
         path_key = path.resolve()
         buffer = next((buffer for buffer in self._buffers.values() if buffer.path_key == path_key), None)
         if buffer is None:
-            buffer = self._add_buffer(Document.open(path, must_exist=must_exist), path_key)
+            document = Document.open(path, must_exist=must_exist, encoding="utf-8" if encoding is None else encoding)
+            buffer = self._add_buffer(document, path_key)
+        elif encoding is not None:
+            if buffer.document.dirty:
+                raise ValueError(f"No write since last change in {path}")
+            self._reload(buffer, encoding=encoding)
         if activate and buffer is not self._buffer:
             self._activate_buffer(buffer)
         else:
@@ -445,17 +570,22 @@ class Editor:
             self._attach_language(buffer)
         return buffer
 
-    def _activate_buffer(self, target):
+    def _activate_buffer(self, target, *, remember_modified=True):
         if target is self._buffer:
             return
         pane = self._panes[self._pane_id]
         current = self._buffer
         self._suspend_view()
         self._check_external(target)
+        if remember_modified and current.document.change_count != current.departure_change_count:
+            current.departure_change_count = current.document.change_count
+            if pane.last_modified[:1] != (current.number,):
+                pane.last_modified = (current.number, *pane.last_modified[:1])
         pane.buffer, pane.alternate = target, current.number
         self._restore_view(pane)
 
     def _suspend_view(self):
+        self.word_jump = None
         if self.picker is not None and self.picker.kind in LANGUAGE_PICKERS:
             self.picker.close()
             self.picker = None
@@ -542,8 +672,7 @@ class Editor:
         self._pane_id = number
         self._restore_view(self._panes[number])
 
-    def _split_pane(self, axis, path):
-        buffer = self.open_path(path, activate=False) if path is not None else self._buffer
+    def _split_pane(self, axis, buffer):
         source = self._panes[self._pane_id]
         number = self._next_pane
         self._next_pane += 1
@@ -553,9 +682,42 @@ class Editor:
         if buffer is source.buffer:
             self.cursor = self._normal_position(source.views[buffer.number].cursor)
 
+    def _file_buffer_at_cursor(self):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        reference = file_reference_at(doc.line(row), column)
+        if reference is None:
+            self._stop_playback("No file path under cursor")
+            return None
+        base = doc.path.parent if doc.path is not None else self.root
+        quoted = reference.startswith(("'", '"', "`"))
+        try:
+            path = Path(reference[1:-1]).expanduser() if reference.startswith("`") else self._command_path(reference)
+            path = base / path
+            try:
+                return self.open_path(path, activate=False, must_exist=True)
+            except FileNotFoundError:
+                # Prefer literal names, then try a bare path without trailing prose punctuation.
+                name = path.name.rstrip(".:")
+                if quoted or not name or name == path.name:
+                    raise
+                return self.open_path(path.with_name(name), activate=False, must_exist=True)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._stop_playback(str(error))
+            return None
+
+    def _open_file_at_cursor(self, command):
+        buffer = self._file_buffer_at_cursor()
+        if buffer is not None and buffer is not self._buffer:
+            self._record_jump(self._buffer, self.cursor)
+            self._activate_buffer(buffer)
+
     def _drop_pane(self, number):
-        for view in self._panes.pop(number).views.values():
+        pane = self._panes.pop(number)
+        for view in pane.views.values():
             self._release_view(view)
+        for buffer, alignment in pane.alignments.items():
+            self._buffers[buffer].document.release(alignment.position)
 
     def _close_pane(self):
         if len(self._panes) == 1:
@@ -575,7 +737,18 @@ class Editor:
 
     def _window_command(self, command):
         action = command.text
-        if action in {"left", "down", "up", "right", "next", "previous"}:
+        if action == "transpose":
+            self._layout = transpose_split(self._layout, self._pane_id)
+        elif action.startswith("file-"):
+            buffer = self._file_buffer_at_cursor()
+            if buffer is not None:
+                self._split_pane(action.removeprefix("file-"), buffer)
+        elif action.startswith("swap-"):
+            current = self._pane_id
+            neighbor = neighboring_pane(self._pane_boxes(), current, action.removeprefix("swap-"))
+            if neighbor != current:
+                self._layout = replace_panes(self._layout, {current: neighbor, neighbor: current})
+        elif action in {"left", "down", "up", "right", "next", "previous"}:
             boxes = self._pane_boxes()
             if action in {"next", "previous"}:
                 order = list(boxes)
@@ -587,19 +760,38 @@ class Editor:
         else:
             self.execute(action)
 
-    def _cycle_buffers(self, step):
+    def _relative_buffer(self, step):
         numbers = list(self._buffers)
         index = (numbers.index(self._buffer.number) + step) % len(numbers)
-        self._activate_buffer(self._buffers[numbers[index]])
+        return self._buffers[numbers[index]]
 
     def _delete_buffer(self, force):
         buffer = self._buffer
         if not force and buffer.document.dirty:
             raise ValueError("No write since last change (use :bd! to discard this buffer)")
-        if len(self._buffers) == 1:
-            self._activate_buffer(self._add_buffer(Document()))
-        else:
-            self._cycle_buffers(1)
+        target = self._add_buffer(Document()) if len(self._buffers) == 1 else self._relative_buffer(1)
+        self._activate_buffer(target, remember_modified=False)
+        self._drop_buffer(buffer)
+
+    def _close_buffers(self, *, keep):
+        closing = [buffer for buffer in self._buffers.values() if buffer.number not in keep]
+        dirty = [str(buffer.document.path or "[No Name]") for buffer in closing if buffer.document.dirty]
+        if dirty:
+            raise ValueError(f"No write since last change in: {', '.join(dirty)}")
+        if not closing:
+            self.status = "No other buffers to close"
+            return
+        if not keep:
+            self.changes = None
+            self._activate_buffer(self._add_buffer(Document()), remember_modified=False)
+        for buffer in closing:
+            self._drop_buffer(buffer)
+        if self.picker is not None and self.picker.kind in {"pick-buffer", "jumplist"}:
+            self.picker.refresh()
+        qualifier = "other " if keep else ""
+        self.status = f"Closed {len(closing)} {qualifier}{'buffer' if len(closing) == 1 else 'buffers'}"
+
+    def _drop_buffer(self, buffer):
         del self._buffers[buffer.number]
         for index in reversed(range(len(self._jumps))):
             if self._jumps[index].buffer is buffer:
@@ -607,10 +799,12 @@ class Editor:
         self.workspaces.detach(buffer.number)
         self._forget_selection(buffer)
         for pane in self._panes.values():
+            self._clear_view_alignment(pane, buffer)
             if pane.buffer is buffer:
                 pane.buffer = self._buffer
             if pane.alternate == buffer.number:
                 pane.alternate = None
+            pane.last_modified = tuple(number for number in pane.last_modified if number != buffer.number)
             view = pane.views.pop(buffer.number, None)
             if view is not None:
                 self._release_view(view)
@@ -686,15 +880,16 @@ class Editor:
         except (OSError, ValueError) as error:
             buffer.external_notice = str(error)
 
-    def _reload(self, buffer):
+    def _reload(self, buffer, *, encoding=None):
         old = buffer.document
         if old.path is None:
             raise ValueError("no file name")
-        document = Document.open(old.path, must_exist=True)
+        document = Document.open(old.path, must_exist=True, encoding=old.encoding if encoding is None else encoding)
         active = buffer is self._buffer
         if active and self.mode == "insert":
             self._run(Command("finish_insert"))
         for pane in self._panes.values():
+            self._clear_view_alignment(pane, buffer)
             view = pane.views.pop(buffer.number, None)
             if view is not None:
                 row, column = old.coordinates(view.cursor)
@@ -703,16 +898,15 @@ class Editor:
                 pane.views[buffer.number] = BufferView(document, document.track(cursor, undoable=True))
         for jump in self._jumps:
             if jump.buffer is buffer:
-                jump_row, jump_column = old.coordinates(jump.position.offset)
-                old.release(jump.position)
-                jump.position = document.track(document.offset(min(jump_row, document.line_count - 1), jump_column),
-                                               undoable=True)
+                self._remap_jump(jump, document)
         self._forget_selection(buffer)
         buffer.document = document
+        buffer.departure_change_count = document.change_count
         buffer.external_notice = ""
         buffer.highlighting = None
         buffer.syntax = None
         if active:
+            self.word_jump = None
             row, column = old.coordinates(self.cursor)
             cursor = document.offset(min(row, document.line_count - 1), column)
             self._release_buffer_carets(old, self.extra_cursors)
@@ -745,11 +939,46 @@ class Editor:
             else:
                 self.picker.preview = None
 
+    def _reload_all(self):
+        reloaded = 0
+        failures = []
+        for buffer in self._buffers.values():
+            path = buffer.document.path
+            if path is None:
+                continue
+            try:
+                self._reload(buffer)
+            except (OSError, ValueError) as error:
+                failures.append(f"{path}: {error}")
+            else:
+                reloaded += 1
+        if not reloaded and not failures:
+            self.status = "No file-backed buffers to reload"
+            return
+        summary = f"Reloaded {reloaded} {'buffer' if reloaded == 1 else 'buffers'}"
+        if failures:
+            self._stop_playback(f"{summary}; could not reload: {'; '.join(failures)}")
+        else:
+            self.status = summary
+
     @property
     def tab_width(self):
         return LANGUAGES[self.language].tab_width if self.language else 8
 
-    def feed(self, key):
+    @property
+    def indent_style(self):
+        override = self._buffer.indent_style
+        if override is not None:
+            return override
+        return self.tab_width if self.language else 0
+
+    def feed(self, key, *, viewport_size=None, viewport_cursor_row=None, viewport_left=0):
+        if not isinstance(key, Paste):
+            self.viewport_size = viewport_size
+            self.viewport_left = viewport_left
+            self._viewport_cursor = (
+                (self._pane_id, self._buffer.number, viewport_cursor_row) if viewport_cursor_row is not None else None
+            )
         self._flush_mapping(force=isinstance(key, Paste))
         self._feed_user_keys((key,))
 
@@ -828,6 +1057,17 @@ class Editor:
         if self.closed:
             return
         self.status = ""
+        popup = self._active_subtree_popup()
+        if typed and popup is not None and popup.scroll_key(key):
+            return
+        self._subtree_popup = None
+        if typed and popup is not None and key == "<Esc>":
+            return
+        if self.word_jump is not None and not isinstance(key, ExBinding):
+            if typed and self.recording_register and isinstance(key, str):
+                self.recorded_keys.append(key)
+            self._word_jump_key(key)
+            return
         if isinstance(key, ExBinding):
             self.input.reset()
             if typed and self.recording_register:
@@ -885,6 +1125,9 @@ class Editor:
                 services.schedule_completion()
 
     def _run(self, command, *, remember=True):
+        if command.name == "insert_undo_checkpoint":
+            self.document.checkpoint(self._insert_redo_cursor(), self.cursor)
+            return
         if command.name == "insert_register":
             try:
                 source = self._read_register(command.register)
@@ -911,10 +1154,15 @@ class Editor:
 
         keeps_visual_column = self.visual_anchor is not None and command.name in {
             "visual_char", "visual_line", "visual_block", "visual_swap", "visual_exit", "clipboard_yank",
-            "reselect", "prompt", "syntax_node", "mark_visual_range", "select_matches_prompt",
+            "reselect", "prompt", "syntax_node", "mark_visual_range", "visual_regex_prompt", "split_visual_lines",
+            "merge_visual_ranges", "collapse_visual_ranges", "keep_primary_selection", "trim_visual_ranges",
+            "activate_visual_range", "align_visual_ranges", "rotate_selection_contents", "adjust_line_bounds",
+            "copy_visual_ranges", "jump_older", "jump_newer", "search_selection", "add_search_match",
         } | VISUAL_CHANGES
-        if (command.motion not in {"j", "k", "gg", "G", "next_line"}
-                and command.name not in {"leader_command", "window_command"} and not keeps_visual_column):
+        if (command.motion not in {"j", "k", "gg", "G", "next_line"} | SCREEN_MOTIONS | PAGE_MOTIONS
+                and command.name not in {"align_view", "scroll_view", "leader_command", "window_command", "start_word_jump",
+                                         "open_file_at_cursor", "save_selection"}
+                and not keeps_visual_column):
             self.goal_column = None
         before_cursor = self.cursor
         if self._should_cascade(command):
@@ -950,7 +1198,11 @@ class Editor:
             self.last_change, self.insert_repeat = self.insert_repeat, None
 
     def _blocked_visual_motion(self, command, before):
-        return (command.name == "motion" and command.motion in ({"h", "j", "k", "l"} | SYNTAX_MOTIONS)
+        return (command.name == "motion"
+                and command.motion in (
+                     {"h", "j", "k", "l"} | SYNTAX_MOTIONS | NODE_BOUNDARY_MOTIONS | SCREEN_MOTIONS | PARAGRAPH_MOTIONS
+                    | PAGE_MOTIONS | VIEWPORT_MOTIONS
+                )
                 and self.cursor == before)
 
     def _repeat_change(self, command):
@@ -1032,17 +1284,21 @@ class Editor:
         if not hunks:
             self.status = "No changes in this file" if diff is not None else "No diff available"
             return
-        row = self.document.coordinates(self.cursor)[0]
-        if command.text == "[":
-            index = bisect_left(hunks, row) - command.count
+        backward = command.text[0] == "["
+        if command.text[1] == "G":
+            index = 0 if backward else len(hunks) - 1
         else:
-            index = bisect_right(hunks, row) + command.count - 1
-        if not 0 <= index < len(hunks):
-            self.status = "No earlier hunk" if command.text == "[" else "No later hunk"
-            return
-        self._record_jump(self._buffer, self.cursor, precise=True)
-        self.cursor = self.document.line_start(hunks[index])
-        self.goal_column = None
+            row = self.document.coordinates(self.cursor)[0]
+            index = (bisect_left(hunks, row) - command.count if backward
+                     else bisect_right(hunks, row) + command.count - 1)
+            if not 0 <= index < len(hunks):
+                self.status = "No earlier hunk" if backward else "No later hunk"
+                return
+        target = self.document.line_start(hunks[index])
+        if target != self.cursor:
+            self._record_jump(self._buffer, self.cursor, precise=True)
+            self.cursor = target
+            self.goal_column = None
 
     def _jump_diagnostic(self, command):
         issues = self.services.current_diagnostics() if self.services is not None else []
@@ -1063,6 +1319,28 @@ class Editor:
         if target != self.cursor:
             self._record_jump(self._buffer, self.cursor, precise=True)
             self.cursor = target
+
+    def _yank_diagnostic(self, argument):
+        name = self._text_register_name(argument) if argument else "+"
+        issues = self.services.current_diagnostics() if self.services is not None else []
+        if self.mode == "visual-block":
+            doc = self.document
+            spans = []
+            for row, item in self._block_slices(self._block_rectangle()):
+                if item.start < item.end:
+                    offset = doc.line_start(row)
+                    spans.append((offset + item.start, offset + item.end))
+        else:
+            spans = [self._code_action_bounds()]
+        messages = [
+            issue.item["message"] for issue in issues
+            if any(start == issue.start or (start < issue.end and issue.start < end) for start, end in spans)
+        ]
+        if not messages:
+            raise ValueError("No diagnostics under the cursor or active Visual range")
+        self._write_text_register(name, "\n".join(messages))
+        noun = "diagnostic" if len(messages) == 1 else "diagnostics"
+        self.status = f"Yanked {len(messages)} {noun} to register {name}"
 
     def _release_caret(self, caret):
         self._release_buffer_carets(self.document, (caret,))
@@ -1129,11 +1407,11 @@ class Editor:
         self.insert_count = caret.insert_count
         self.autoindent = caret.autoindent
 
-    def _merge_carets(self, primary, marked):
-        survivors = [primary] if marked else []
-        seen = {primary.position.offset}
+    def _merge_carets(self, cursor, *, keep=None):
+        survivors = [] if keep is None else [keep]
+        seen = {cursor}
         for caret in self.extra_cursors:
-            if caret is primary:
+            if caret is keep:
                 continue
             if caret.position.offset in seen:
                 self._release_caret(caret)
@@ -1177,7 +1455,7 @@ class Editor:
                     continue
                 self.mode = mode
                 self._load_caret(caret)
-                if command.motion not in {"j", "k"}:
+                if command.motion not in {"j", "k"} | SCREEN_MOTIONS:
                     self.goal_column = None
                 if moving_insert:
                     self.cursor = self._motion_target(command, insert=True)
@@ -1197,7 +1475,7 @@ class Editor:
         self.mode = primary_mode
         self.cursor_insert = self.mode == "insert"
         self._load_caret(primary)
-        self._merge_carets(primary, marked)
+        self._merge_carets(primary.position.offset, keep=primary if marked else None)
         if not marked:
             self._release_caret(primary)
         if moving_insert:
@@ -1273,10 +1551,19 @@ class Editor:
             self._stop_playback("Invalid operator motion")
 
     def execute(self, command):
+        self.word_jump = None
+        self._subtree_popup = None
         original = command.lstrip()
         command = command.strip()
         if not command:
             return
+        if command in {VISUAL_RANGE + name for name in (
+            "select-references", "save-selection", "jumplist", "search-selection", "search-word-bounded",
+            "yank-active-to-clipboard", "character-info", "char", "show-clipboard-provider",
+            "tree-sitter-highlight-name", "tree-sitter-scopes", "tree-sitter-layers", "tree-sitter-subtree", "ts-subtree",
+            "show-directory", "pwd", "show-directory-stack",
+        )}:
+            command = command.removeprefix(VISUAL_RANGE)
         name, *arguments = command.split(maxsplit=1)
         try:
             substitute = parse_substitute(original)
@@ -1290,6 +1577,13 @@ class Editor:
                 self._write_buffer(self._buffer, force=command.endswith("!"))
                 if command.rstrip("!") in {"wq", "x"}:
                     self._quit_window()
+            elif name.removeprefix(VISUAL_RANGE) in {"write-buffer-close", "wbc"}:
+                self._write_and_close_buffer(arguments[0] if arguments else "")
+            elif command == "update":
+                if self.document.dirty:
+                    self._write_buffer(self._buffer)
+                else:
+                    self.status = "No changes to write"
             elif command in {"wa", "wall", "wqa"}:
                 for buffer in list(self._buffers.values()):
                     if buffer.document.dirty:
@@ -1297,8 +1591,13 @@ class Editor:
                 if command == "wqa":
                     self._quit()
             elif name in {"sp", "split", "vs", "vsplit"}:
-                path = self._command_path(arguments[0]) if arguments else None
-                self._split_pane("vertical" if name in {"vs", "vsplit"} else "horizontal", path)
+                buffer = self.open_path(self._command_path(arguments[0]), activate=False) if arguments else self._buffer
+                self._split_pane("vertical" if name in {"vs", "vsplit"} else "horizontal", buffer)
+            elif (scratch_split := name.removeprefix(VISUAL_RANGE)) in {"hsplit-new", "hnew", "vsplit-new", "vnew"}:
+                if arguments:
+                    raise ValueError(f"Usage: :{scratch_split}")
+                axis = "vertical" if scratch_split.startswith("v") else "horizontal"
+                self._split_pane(axis, self._add_buffer(Document()))
             elif command in {"clo", "close"}:
                 self._close_pane()
             elif command in {"on", "only"}:
@@ -1313,6 +1612,8 @@ class Editor:
                 self.status = f"Theme: {self.theme['name']}"
             elif command in {"wrap", "nowrap"}:
                 self.soft_wrap = command == "wrap"
+                if isinstance(self.goal_column, ScreenGoal):
+                    self.goal_column = None
                 self.status = "Soft wrap enabled" if self.soft_wrap else "Soft wrap disabled"
             elif command == "inlay-hints":
                 self.inlay_hints = not self.inlay_hints
@@ -1336,6 +1637,61 @@ class Editor:
                     self.services.schedule_documentation("hover")
             elif command == "jump-back":
                 self._jump_older(Command("jump_older"))
+            elif command == "save-selection":
+                self._save_selection(None)
+            elif command == "yank-active-to-clipboard":
+                self._yank_active_to_clipboard()
+            elif command == "show-clipboard-provider":
+                self._show_clipboard_provider()
+            elif command in {"show-directory", "pwd"}:
+                self.status = f"Current working directory is {self.cwd}"
+            elif command == "show-directory-stack":
+                directories = reversed(self._directory_stack)
+                self.status = " ".join(str(path) for path in directories) or "Directory stack is empty"
+            elif name.removeprefix(VISUAL_RANGE) in {"change-current-directory", "cd"}:
+                self._change_current_directory(arguments[0] if arguments else "")
+            elif name.removeprefix(VISUAL_RANGE) in {"push-directory", "pushd"}:
+                self._push_directory(arguments[0] if arguments else "")
+            elif name.removeprefix(VISUAL_RANGE) in {"pop-directory", "popd"}:
+                if arguments:
+                    raise ValueError("Usage: :pop-directory")
+                self._pop_directory()
+            elif (yank_command := name.removeprefix(VISUAL_RANGE)) in {"yank-join", "clipboard-yank-join"}:
+                self._yank_join(yank_command, arguments[0] if arguments else "")
+            elif name.removeprefix(VISUAL_RANGE) == "clear-register":
+                self._clear_register(arguments[0] if arguments else "")
+            elif name.removeprefix(VISUAL_RANGE) == "set-register":
+                self._set_register(original[len(name):])
+            elif name.removeprefix(VISUAL_RANGE) == "yank-diagnostic":
+                self._yank_diagnostic(arguments[0] if arguments else "")
+            elif name.removeprefix(VISUAL_RANGE) == "sort":
+                self._sort_visual_ranges(arguments[0] if arguments else "")
+            elif name.removeprefix(VISUAL_RANGE) == "reflow":
+                self._reflow(arguments[0] if arguments else "")
+            elif command == "search-selection":
+                self._search_selection(Command("search_selection"))
+            elif command == "search-word-bounded":
+                self._bound_search_pattern()
+            elif command in {"character-info", "char"}:
+                self._character_info()
+            elif command == "tree-sitter-highlight-name":
+                self._tree_sitter_highlight_name()
+            elif command == "tree-sitter-scopes":
+                self._tree_sitter_scopes()
+            elif command == "tree-sitter-layers":
+                self._tree_sitter_layers()
+            elif command in {"tree-sitter-subtree", "ts-subtree"}:
+                self._tree_sitter_subtree()
+            elif name in {"line-ending", VISUAL_RANGE + "line-ending"}:
+                self._line_ending(arguments[0] if arguments else "")
+            elif name in {"encoding", VISUAL_RANGE + "encoding"}:
+                self._encoding(arguments[0] if arguments else "")
+            elif name in {"indent-style", VISUAL_RANGE + "indent-style"}:
+                self._indent_style(arguments[0] if arguments else "")
+            elif name in {"ea", "ear", "earlier", "lat", "later"}:
+                steps, seconds = parse_history_distance(arguments[0] if arguments else "")
+                direction = 1 if name in {"lat", "later"} else -1
+                self._travel_history(steps=direction * steps, seconds=direction * seconds)
             elif name == "rename":
                 parts = command.split()
                 if len(parts) != 2:
@@ -1345,6 +1701,7 @@ class Editor:
                 self._picker(Command("picker", text="rename"), query=parts[1])
             elif (command in (GOTO_REQUESTS.keys() | {
                     "complete", "format", "format-selection", VISUAL_RANGE + "format", "fix", "servers", "choices",
+                    "select-references",
             }) or command.startswith("pick ")):
                 if self.services is None:
                     self.status = "No language server configured for this file"
@@ -1367,28 +1724,69 @@ class Editor:
         commands = {
             **LEADER_TITLES,
             "w": "Write the current buffer",
+            "write-buffer-close": "Write and close the current buffer",
+            "update": "Write the current buffer only if modified",
             "wa": "Write all modified buffers",
             "q": "Close the current window or quit",
             "qa": "Quit all windows",
             "split": "Split the current window horizontally",
             "vsplit": "Split the current window vertically",
+            "hsplit-new": "Open an empty scratch buffer below",
+            "vsplit-new": "Open an empty scratch buffer to the right",
             "close": "Close the current window",
             "only": "Keep only the current window",
             "bd": "Close the current buffer",
+            "buffer-close-others": "Close other buffers, keeping the current buffer",
+            "buffer-close-all": "Close all buffers and open an empty scratch buffer",
+            "reload-all": "Discard unsaved edits and reload all file-backed buffers",
             "bn": "Next buffer",
             "bp": "Previous buffer",
+            "new": "Open an empty scratch buffer in the current window",
+            "last-modified-buffer": "Go to the last modified buffer",
             "format": "Format the current buffer",
             "wrap": "Enable soft wrap",
             "nowrap": "Disable soft wrap",
             "inlay-hints": "Toggle language server inlay hints",
             "servers": "Show language servers",
             "jump-back": "Go to an older jump",
+            "save-selection": "Save the current selection in the jump list",
+            "search-selection": "Use the current Visual selection as a literal search pattern",
+            "search-word-bounded": "Add word boundaries to the current search pattern",
+            "yank-join": "Yank joined Visual ranges to the unnamed register",
+            "clipboard-yank-join": "Copy joined Visual ranges to the clipboard",
+            "show-clipboard-provider": "Show the clipboard commands selected for copy and paste",
+            "clear-register": "Clear one register or all registers",
+            "set-register": "Store literal text in a register",
+            "yank-diagnostic": "Copy diagnostic messages under the cursor or active Visual range",
+            "sort": "Sort the contents of independent Visual ranges",
+            "reflow": "Hard-wrap selected lines by display width",
+            "character-info": "Show Unicode code points and UTF-8 bytes under the cursor",
+            "tree-sitter-highlight-name": "Show the Tree-sitter theme scope under the cursor",
+            "tree-sitter-scopes": "Show the enclosing Tree-sitter nodes under the cursor",
+            "tree-sitter-layers": "Show the Tree-sitter language layers under the cursor",
+            "tree-sitter-subtree": "Show the smallest Tree-sitter subtree spanning the selection",
+            "line-ending": "Show or convert the buffer's line endings",
+            "encoding": "Show or set the buffer's file encoding",
+            "indent-style": "Show or set the buffer's indentation style",
+            "earlier": "Go to an earlier edit in undo history",
+            "later": "Go to a later edit in undo history",
             "edit": "Open a file by path",
+            "read": "Insert a file below the current line",
+            "show-directory": "Show the current working directory",
+            "show-directory-stack": "Show saved directories in pop order",
+            "change-current-directory": "Change the current working directory",
+            "push-directory": "Save the current directory and change to another",
+            "pop-directory": "Restore the most recently saved directory",
             "rename": "Rename a symbol across the workspace",
             "theme": "Change the color theme",
             **{name: f"Go to {name.replace('-', ' ')}" for name in GOTO_REQUESTS},
         }
-        arguments = {"edit": "<path>", "rename": "<new_name>", "theme": "<theme>"}
+        arguments = {"edit": "<path>", "read": "<path>", "change-current-directory": "<path>", "push-directory": "<path>",
+                     "rename": "<new_name>", "theme": "<theme>",
+                     "yank-join": "[separator]", "clipboard-yank-join": "[separator]",
+                     "line-ending": "[lf|crlf]", "encoding": "[name]", "indent-style": "[tabs|1–16]",
+                     "clear-register": "[register]", "set-register": "<register> <text>",
+                     "yank-diagnostic": "[register]", "sort": "[-i] [-r]", "reflow": "[width]"}
         items = []
         for name, title in commands.items():
             if name in {"command-palette", "last-picker"}:
@@ -1597,22 +1995,79 @@ class Editor:
         self.cursor = self._normal_position(offset)
         self.goal_column = None
 
-    def _record_jump(self, buffer, offset, *, precise=False):
+    def _record_jump(self, buffer, offset, *, precise=False, save_selection=False):
         document = buffer.document
         column = None
-        if not precise:
+        selection = None
+        if save_selection:
+            session = self.visual_session
+            anchor = document.track(self.visual_anchor, undoable=True) if session is not None else None
+            origin = document.track(session.origin, undoable=True) if session is not None else None
+            selection = JumpSelection(self.mode, anchor, origin, self._copy_jump_carets(self.extra_cursors),
+                                      self.goal_column == float("inf"), self.follow_cursors,
+                                      session.active_range_slot if session is not None else 0)
+        elif not precise:
             row, column = document.byte_coordinates(offset)
             offset = document.line_start(row)
-        self._jumps.append(Jump(buffer, document.track(offset, undoable=True), column))
+        self._jumps.append(Jump(buffer, document.track(offset, undoable=True), column, selection))
         self._jump_index = len(self._jumps)
         if len(self._jumps) > 100:
             self._remove_jump(0)
 
+    def _copy_jump_carets(self, carets):
+        doc = self.document
+        copies = []
+        for caret in carets:
+            selection = caret.selection
+            if selection is None:
+                offset = self._normal_position(caret.position.offset)
+                copy = Caret(doc.track(offset, undoable=True), caret.register)
+            else:
+                anchor, head = self._marked_endpoints(doc, selection)
+                bounds = self._marked_bounds(doc, selection)
+                copy = Caret(doc.track(bounds[0], undoable=True), caret.register)
+                self._store_marked_range(bounds, anchor, head, selection.mode, caret=copy)
+            copies.append(copy)
+        return copies
+
+    def _remap_jump(self, jump, document):
+        old = jump.buffer.document
+
+        def remap(position):
+            row, column = old.coordinates(position.offset)
+            old.release(position)
+            return document.track(document.offset(min(row, document.line_count - 1), column), undoable=True)
+
+        jump.position = remap(jump.position)
+        selection = jump.selection
+        if selection is not None:
+            if selection.anchor is not None:
+                selection.anchor = remap(selection.anchor)
+                selection.origin = remap(selection.origin)
+            for caret in selection.carets:
+                caret.position = remap(caret.position)
+                if caret.selection is not None:
+                    marked = caret.selection
+                    caret.selection = replace(marked, anchor=remap(marked.anchor), head=remap(marked.head), revision=-1)
+
     def _remove_jump(self, index):
         jump = self._jumps.pop(index)
-        jump.buffer.document.release(jump.position)
+        document = jump.buffer.document
+        document.release(jump.position)
+        if jump.selection is not None:
+            for mark in (jump.selection.anchor, jump.selection.origin):
+                if mark is not None:
+                    document.release(mark)
+            self._release_buffer_carets(document, jump.selection.carets)
         if index < self._jump_index:
             self._jump_index -= 1
+
+    def _save_selection(self, command):
+        if self.mode == "insert":
+            self._stop_playback("Finish inserting before saving a selection")
+            return
+        self._record_jump(self._buffer, self.cursor, save_selection=True)
+        self.status = "Selection saved to jump list"
 
     def _jump_older(self, command):
         self._travel_jumps(-command.count)
@@ -1620,22 +2075,40 @@ class Editor:
     def _jump_newer(self, command):
         self._travel_jumps(command.count)
 
+    def _jump_last_modification(self, command):
+        position = self.document.last_edit_position
+        if position is None:
+            self._stop_playback("No previous modification in this buffer")
+            return
+        target = self._normal_position(position, allow_eol=self.visual_anchor is not None)
+        if target == self.cursor:
+            return
+        self._record_jump(self._buffer, self.cursor, precise=True)
+        self.cursor = target
+        if self.visual_session is not None:
+            self.visual_session.commands = None
+            self.visual_session.node_history.clear()
+
     def _prune_jumps(self):
         # Vim keeps the most recent mark for a line. Semantic jumps can
         # distinguish two identifiers on the same line.
         lines, positions = set(), set()
+        saved_positions = {(jump.buffer.number, jump.offset) for jump in self._jumps if jump.selection is not None}
         for index in reversed(range(len(self._jumps))):
             jump = self._jumps[index]
+            # Explicit selections can share a cursor but have different anchors.
+            if jump.selection is not None:
+                continue
             line = jump.buffer.number, jump.row
             position = jump.buffer.number, jump.offset
-            if position in positions or (jump.byte_column is not None and line in lines):
+            if position in saved_positions or position in positions or (jump.byte_column is not None and line in lines):
                 self._remove_jump(index)
             lines.add(line)
             positions.add(position)
         if self._jumps and self._jump_index == len(self._jumps):
             last = self._jumps[-1]
             row = self.document.coordinates(self.cursor)[0]
-            if last.buffer is self._buffer and (
+            if last.selection is None and last.buffer is self._buffer and (
                 last.offset == self.cursor or (last.byte_column is not None and last.row == row)
             ):
                 self._remove_jump(len(self._jumps) - 1)
@@ -1651,7 +2124,10 @@ class Editor:
             else:
                 name = display_path(path.relative_to(self.root) if path.is_relative_to(self.root) else path)
             row, column = buffer.document.coordinates(jump.offset)
-            items.append(Result(f"{name}:{row + 1}:{column + 1}", path, buffer.number, row, column,
+            label = f"{name}:{row + 1}:{column + 1}"
+            if jump.selection is not None and (jump.selection.anchor is not None or jump.selection.carets):
+                label += " (selection)"
+            items.append(Result(label, path, buffer.number, row, column,
                                 encoding="utf-32", apply=partial(self._select_jump, jump)))
         return items
 
@@ -1663,7 +2139,8 @@ class Editor:
             # Keep the selected mark when adding a departure point to a full jump list.
             if len(self._jumps) == 100 and self._jumps[0] is jump:
                 self._remove_jump(1)
-            self._record_jump(self._buffer, self.cursor, precise=True)
+            self._record_jump(self._buffer, self.cursor, precise=True,
+                              save_selection=jump.selection is not None or self.visual_anchor is not None)
         self._visit_jump(self._jumps.index(jump))
 
     def _travel_jumps(self, step):
@@ -1674,7 +2151,8 @@ class Editor:
             return
         if self._jump_index == len(self._jumps):
             # The first trip back makes the departure point reachable going forward.
-            self._record_jump(self._buffer, self.cursor, precise=self._jumps[-1].byte_column is None)
+            self._record_jump(self._buffer, self.cursor, precise=self._jumps[-1].byte_column is None,
+                              save_selection=self._jumps[index].selection is not None or self.visual_anchor is not None)
             index = self._jump_index - 1 + step
             if index < 0:
                 self._jump_index -= 1
@@ -1684,9 +2162,25 @@ class Editor:
     def _visit_jump(self, index):
         self._jump_index = index
         jump = self._jumps[index]
+        if jump.buffer is self._buffer and self.visual_anchor is not None:
+            self._visual_exit(None)
         self._activate_buffer(jump.buffer)
-        self.cursor = self._normal_position(jump.offset)
+        selection = jump.selection
+        visual = selection is not None and selection.anchor is not None
+        self.cursor = self._normal_position(jump.offset, allow_eol=visual)
         self.goal_column = None
+        if selection is not None:
+            self._release_buffer_carets(self.document, self.extra_cursors)
+            self.extra_cursors = self._copy_jump_carets(selection.carets)
+            self.mode = selection.mode
+            self.follow_cursors = selection.follow_cursors
+            self.goal_column = float("inf") if selection.to_eol else None
+            self.block_replay = None
+            self.visual_anchor = self.visual_session = None
+            if selection.anchor is not None:
+                self.visual_anchor = self._normal_position(selection.anchor.offset, allow_eol=True)
+                self.visual_session = VisualSession(selection.origin.offset, commands=None,
+                                                   active_range_slot=selection.active_range_slot)
 
     def _write_buffer(self, buffer, *, force=False):
         document = buffer.document
@@ -1704,6 +2198,18 @@ class Editor:
         services = self.workspaces.documents.get(buffer.number)
         if services is not None:
             services.save()
+
+    def _write_and_close_buffer(self, argument):
+        path = self._command_path(argument) if argument and not argument.startswith("-") else None
+        if argument and (path is None or self.document.path is not None):
+            raise ValueError("Usage: :write-buffer-close [new path for an unnamed buffer]")
+        if self.mode == "insert":
+            self._run(Command("finish_insert"))
+        if path is None:
+            self._write_buffer(self._buffer)
+        else:
+            self._write_unnamed(path)
+        self._delete_buffer(force=False)
 
     def _text_for_save(self, buffer, path):
         if (self.config.python_fix_on_save or self.config.python_format_on_save) and detect(
@@ -1766,17 +2272,45 @@ class Editor:
         name, argument = parts[0], parts[1] if len(parts) == 2 else ""
         if command in {"e!", "edit!"}:
             self._reload(self._buffer)
+        elif name.removeprefix(VISUAL_RANGE) in {"reload-all", "rla"}:
+            if argument:
+                raise ValueError("Usage: :reload-all")
+            self._reload_all()
         elif name in {"e", "edit"}:
+            encoding = None
+            if argument.startswith("++enc="):
+                option, *paths = argument.split(maxsplit=1)
+                encoding = option.removeprefix("++enc=")
+                if not encoding or not paths:
+                    raise ValueError("Usage: :edit [++enc=<encoding>] <path>")
+                argument = paths[0]
             if not argument:
                 raise ValueError("Usage: :edit <path>")
             source, origin = self._buffer, self.cursor
-            self.open_path(self._command_path(argument))
+            self.open_path(self._command_path(argument), encoding=encoding)
             if source is not self._buffer:
                 self._record_jump(source, origin)
+        elif name.removeprefix(VISUAL_RANGE) == "new":
+            if argument:
+                raise ValueError("Usage: :new")
+            self._record_jump(self._buffer, self.cursor, precise=True)
+            self._activate_buffer(self._add_buffer(Document()))
+            self.changes = None
+        elif name.removeprefix(VISUAL_RANGE) in {"read", "r"}:
+            if not argument:
+                raise ValueError("Usage: :read <path>")
+            self._read_file_into_buffer(self._command_path(argument))
         elif name in {"w", "write"} and argument and self.document.path is None:
             self._write_unnamed(self._command_path(argument))
         elif command in {"bn", "bnext", "bp", "bprevious"}:
-            self._cycle_buffers(-1 if name in {"bp", "bprevious"} else 1)
+            self._activate_buffer(self._relative_buffer(-1 if name in {"bp", "bprevious"} else 1))
+        elif command == "last-modified-buffer":
+            pane = self._panes[self._pane_id]
+            number = next((number for number in pane.last_modified if number != self._buffer.number), None)
+            if number is None:
+                raise ValueError("No other recently modified buffer in this pane")
+            self._record_jump(self._buffer, self.cursor, precise=True)
+            self._activate_buffer(self._buffers[number])
         elif name in {"b", "buffer", "b#"}:
             number = self._panes[self._pane_id].alternate if command == "b#" or argument == "#" else None
             if argument.isascii() and argument.isdecimal():
@@ -1793,6 +2327,15 @@ class Editor:
             )
         elif command in {"bd", "bdelete", "bd!", "bdelete!"}:
             self._delete_buffer(name.endswith("!"))
+        elif name.removeprefix(VISUAL_RANGE) in {"buffer-close-others", "bco", "bcloseother"}:
+            if argument not in {"", "--skip-visible", "-s"}:
+                raise ValueError("Usage: :buffer-close-others [--skip-visible]")
+            keep = {pane.buffer.number for pane in self._panes.values()} if argument else {self._buffer.number}
+            self._close_buffers(keep=keep)
+        elif name.removeprefix(VISUAL_RANGE) in {"buffer-close-all", "bca", "bcloseall"}:
+            if argument:
+                raise ValueError("Usage: :buffer-close-all")
+            self._close_buffers(keep=set())
         else:
             return False
         return True
@@ -1806,7 +2349,59 @@ class Editor:
             argument = paths[0]
         return Path(argument).expanduser()
 
+    def _change_current_directory(self, argument):
+        if argument == "-":
+            if self._previous_cwd is None:
+                raise ValueError("No previous working directory")
+            path = self._previous_cwd
+        else:
+            path = self._command_path(argument) if argument else Path.home()
+        self._set_current_directory(path)
+
+    def _set_current_directory(self, path):
+        directory = (self.cwd / path).resolve(strict=True)
+        if not directory.is_dir():
+            raise NotADirectoryError(f"{directory} is not a directory")
+        if not access(directory, X_OK):
+            raise PermissionError(f"Cannot enter {directory}: permission denied")
+        self._previous_cwd, self.cwd = self.cwd, directory
+        self.status = f"Current working directory is now {directory}"
+
+    def _push_directory(self, argument):
+        if not argument:
+            raise ValueError("Usage: :push-directory <path>")
+        previous = self.cwd
+        self._change_current_directory(argument)
+        self._directory_stack.append(previous)
+
+    def _pop_directory(self):
+        if not self._directory_stack:
+            raise ValueError("Directory stack is empty")
+        self._set_current_directory(self._directory_stack[-1])
+        self._directory_stack.pop()
+
+    def _read_file_into_buffer(self, path):
+        path = self.cwd / path
+        source = Document.open(path, must_exist=True, encoding=self.document.encoding)
+        text = self._normalize_register_text(source.text + source.final_ending)
+        if not text:
+            self.status = f"{path} is empty"
+            return
+        ending = self.document.line_ending
+        if not text.endswith(ending):
+            text += ending
+        if self.mode == "insert":
+            self._run(Command("finish_insert"))
+        last_row = None
+        if self.visual_anchor is not None:
+            last_row, _ = self.document.coordinates(max(self.cursor, self.visual_anchor))
+            self._visual_exit(None)
+        self.goal_column = None
+        self._paste(1, False, Register(text, linewise=True), linewise_row=last_row)
+        self.status = f"Read {path}"
+
     def _write_unnamed(self, path):
+        path = self.cwd / path
         key = path.resolve()
         if any(buffer.path_key == key for buffer in self._buffers.values()):
             raise ValueError(f"{path} is already open in another buffer")
@@ -1825,12 +2420,62 @@ class Editor:
         name = self.git.name(buffer.path_key) if self.changes is not None else None
         self.status = f"{name or buffer.document.path} written"
 
+    def _encoding(self, argument):
+        if argument:
+            labels = split(argument)
+            if len(labels) != 1:
+                raise ValueError("Usage: :encoding [name]")
+            self.document.encoding = file_encoding(labels[0])
+        self.status = f"Encoding: {self.document.encoding}"
+
+    def _indent_style(self, argument):
+        if argument:
+            values = split(argument.lower())
+            value = values[0] if len(values) == 1 else ""
+            if value and "tabs".startswith(value):
+                value = "0"
+            style = int(value) if value.isascii() and value.isdecimal() else -1
+            if not 0 <= style <= 16:
+                raise ValueError("Usage: :indent-style [tabs|1–16]")
+            self._buffer.indent_style = style
+        width = self.indent_style
+        style = "tabs" if not width else f"{width} {'space' if width == 1 else 'spaces'}"
+        self.status = f"Indent style: {style}"
+
+    def _line_ending(self, argument):
+        doc = self.document
+        if not argument:
+            self.status = "Line ending: CRLF" if doc.line_ending == "\r\n" else "Line ending: LF"
+            return
+        endings = {"lf": "\n", "crlf": "\r\n"}
+        values = split(argument.lower())
+        if len(values) != 1 or values[0] not in endings:
+            raise ValueError("Usage: :line-ending [lf|crlf]")
+        if self.mode == "insert":
+            raise ValueError("Finish inserting before changing line endings")
+        session = self.visual_session
+        position = doc.coordinates(self.cursor)
+        anchor = doc.coordinates(self.visual_anchor) if session is not None else None
+        origin = doc.coordinates(session.origin) if session is not None else None
+        before = doc.change_count
+        doc.begin(self.cursor)
+        doc.set_line_ending(endings[values[0]])
+        self.cursor = doc.offset(*position)
+        if session is not None and doc.change_count != before:
+            self.visual_anchor = doc.offset(*anchor)
+            session.origin = doc.offset(*origin)
+            session.commands = None
+            session.node_history.clear()
+        doc.commit(self.cursor)
+        self.status = f"Line ending: {values[0].upper()}"
+
     def _prompt(self, command):
         self.prompt = command.text
         self.prompt_text = VISUAL_RANGE if command.text == ":" and self.visual_anchor is not None else ""
 
-    def _select_matches_prompt(self, command):
-        self.prompt, self.prompt_text = SELECT_MATCHES_PROMPT, ""
+    def _visual_regex_prompt(self, command):
+        self.prompt = VISUAL_REGEX_PROMPTS[command.text]
+        self.prompt_text = ""
 
     def _prompt_key(self, key):
         if key == "<Esc>":
@@ -1844,8 +2489,8 @@ class Editor:
             prompt, self.prompt = self.prompt, ""
             if prompt == ":":
                 self.execute(self.prompt_text)
-            elif prompt == SELECT_MATCHES_PROMPT:
-                self._select_matches(self.prompt_text or self.search_pattern)
+            elif prompt in VISUAL_REGEX_PROMPTS.values():
+                self._apply_visual_regex(self.prompt_text or self.search_pattern, prompt=prompt)
             else:
                 self.search_pattern = self.prompt_text or self.search_pattern
                 self.search_forward = prompt == "/"
@@ -1948,13 +2593,14 @@ class Editor:
         count = len(edits)
         self.status = f"{count} substitution{'s' if count != 1 else ''}"
 
-    def _search_matches(self):
+    def _search_matches(self, *, spans=False):
         if not self.search_pattern:
             self.status = "No previous search pattern"
             return []
         try:
             pattern = regex.compile(self.search_pattern, regex.MULTILINE)
-            matches = [match.start() for match in pattern.finditer(self.document.text, timeout=0.2)]
+            found = pattern.finditer(self.document.text, timeout=0.2)
+            matches = [match.span() for match in found] if spans else [match.start() for match in found]
         except (regex.error, TimeoutError) as error:
             self.status = str(error)
             return []
@@ -1998,6 +2644,67 @@ class Editor:
         self.cursor = self.document.offset(row, start)
         self._search(self.search_forward, command.count, origin=origin)
 
+    def _search_selection(self, command):
+        if self.visual_anchor is None:
+            self._stop_playback("Select text to use as a search pattern")
+            return
+
+        doc = self.document
+        regions = self._visual_search_regions(include_marked=True)
+        if self.mode == "visual-block":
+            marked = ((item.start, doc.rope.slice(item.start, item.end))
+                      for item in self._ordered_visual_ranges() if not item.primary)
+            regions = chain(regions, marked)
+
+        patterns = {}
+        for start, text in regions:
+            if not text:
+                continue
+            pattern = regex.escape(text)
+            if command.text == "word":
+                end = start + len(text)
+                before = doc.rope.slice(start - 1, start) if start else ""
+                after = doc.rope.slice(end, min(end + 1, len(doc.rope)))
+                if KEYWORD.match(text[0]) and not KEYWORD.match(before):
+                    pattern = r"\b" + pattern
+                if KEYWORD.match(text[-1]) and not KEYWORD.match(after):
+                    pattern += r"\b"
+            patterns[pattern] = None
+
+        if not patterns:
+            self._stop_playback("No selected text to search for")
+            return
+        self.search_pattern = "|".join(patterns)
+        self.search_forward = True
+        self.status = "Search pattern set from selection"
+
+    def _bound_search_pattern(self):
+        pattern = self.search_pattern
+        if not pattern:
+            raise ValueError("No previous search pattern")
+
+        regex.compile(pattern, regex.MULTILINE)
+        prefix, suffix = r"\b(?:", r")\b"
+        if pattern.startswith(prefix) and pattern.endswith(suffix):
+            # A valid inner expression means these boundaries enclose every alternative.
+            try:
+                regex.compile(pattern[len(prefix):-len(suffix)], regex.MULTILINE)
+            except regex.error:
+                pass
+            else:
+                self.status = "Search pattern already has word boundaries"
+                return
+
+        bounded = prefix + pattern + suffix
+        try:
+            regex.compile(bounded, regex.MULTILINE)
+        except regex.error:
+            # A trailing verbose-mode comment otherwise consumes the closing group.
+            bounded = prefix + pattern + "\n" + suffix
+            regex.compile(bounded, regex.MULTILINE)
+        self.search_pattern = bounded
+        self.status = "Word boundaries added to search pattern"
+
     def _mark_search_matches(self, command):
         doc = self.document
         marked = {caret.position.offset for caret in self.extra_cursors}
@@ -2014,11 +2721,55 @@ class Editor:
                 marked.add(position)
                 self.extra_cursors.append(Caret(doc.track(position, undoable=True)))
 
-    def _visual_search_regions(self):
+    def _add_search_match(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Add search matches to a characterwise or linewise Visual selection")
+            return
+        matches = sorted(self._search_matches(spans=True))
+        if not matches:
+            return
+
+        first, last, _, _ = self._visual_bounds()
+        forward = command.text == "forward"
+        step = 1 if forward else -1
+        index = bisect_left(matches, (last,)) if forward else bisect_left(matches, (first,)) - 1
+        selected = self._visual_ranges(join_lines=False)
+        session = self.visual_session
+        backward = self.cursor < self.visual_anchor
+        added = 0
+        for offset in range(len(matches)):
+            start, end = matches[(index + step * offset) % len(matches)]
+            after = bisect_right(selected, start, key=lambda item: item.end)
+            if after < len(selected) and selected[after].start < end:
+                continue
+            head = self._visual_match_head(start, end)
+            if head is None:
+                continue
+            self._park_active_range(min(session.active_range_slot, len(self.extra_cursors)))
+            self.visual_anchor, self.cursor = (head, start) if backward else (start, head)
+            self.mode = "visual"
+            session.active_range_slot = len(self.extra_cursors)
+            added += 1
+            if added == command.count:
+                break
+
+        if not added:
+            self._stop_playback("No unselected search matches covering whole characters")
+            return
+        self.block_replay = self.goal_column = None
+        session.commands = None
+        session.node_history.clear()
+        self.follow_cursors = False
+
+    def _visual_search_regions(self, *, include_marked=False):
         doc = self.document
         if self.mode != "visual-block":
-            start, end, _, _ = self._visual_bounds()
-            yield start, doc.rope.slice(start, end)
+            if include_marked:
+                for item in self._visual_ranges(join_lines=False):
+                    yield item.start, doc.rope.slice(item.start, item.end)
+            else:
+                start, end, _, _ = self._visual_bounds()
+                yield start, doc.rope.slice(start, end)
             return
         rect = self._block_rectangle()
         for row in range(rect.first, rect.last + 1):
@@ -2035,33 +2786,87 @@ class Editor:
             if start is not None:
                 yield doc.line_start(row) + start, line[start:end]
 
-    def _visual_matches(self, pattern):
+    def _visual_regex_ranges(self, pattern, *, split):
         deadline = monotonic() + 0.2
-        for offset, text in self._visual_search_regions():
+        found_delimiter = False
+        for offset, text in self._visual_search_regions(include_marked=split):
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError
             graphemes = GRAPHEME.finditer(text, timeout=remaining)
-            grapheme = None
+            head = boundary = fragment_start = 0
             matches = pattern.finditer(text, timeout=remaining)
             if pattern.flags & regex.REVERSE:
                 matches = reversed(list(matches))
             for match in matches:
                 start, end = match.span()
-                if start >= end:
+                if start > end or (start == end and (not split or start in (0, len(text)))):
                     continue
-                # Visual ranges use inclusive grapheme positions. Skip matches
-                # that would otherwise expand to include unmatching text.
-                while grapheme is None or grapheme.end() <= start:
-                    grapheme = next(graphemes)
-                if grapheme.start() != start:
+                # Keep both the boundary and the start of the grapheme before it,
+                # so the pieces on either side of a delimiter end at whole characters.
+                while boundary < start:
+                    head, boundary = next(graphemes).span()
+                if boundary != start:
                     continue
-                while grapheme.end() < end:
-                    grapheme = next(graphemes)
-                if grapheme.end() == end:
-                    yield offset + start, offset + grapheme.start(), offset + end
+                before_match = head
+                while boundary < end:
+                    head, boundary = next(graphemes).span()
+                if boundary != end:
+                    continue
+                if split:
+                    found_delimiter = True
+                    if fragment_start < start:
+                        yield offset + fragment_start, offset + before_match, offset + start
+                    fragment_start = end
+                else:
+                    yield offset + start, offset + head, offset + end
+            if split and fragment_start < len(text):
+                for grapheme in graphemes:
+                    head = grapheme.start()
+                yield offset + fragment_start, offset + head, offset + len(text)
+        if split and not found_delimiter:
+            raise ValueError(f"No delimiters covering whole characters: {pattern.pattern}")
 
-    def _select_matches(self, pattern):
+    def _filter_visual_regex_ranges(self, pattern, *, keep_matches):
+        doc = self.document
+        session = self.visual_session
+        deadline = monotonic() + 0.2
+
+        def matches(text):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Regex search timed out")
+            return pattern.search(text, timeout=remaining) is not None
+
+        keep_active = any(matches(text) for _, text in self._visual_search_regions()) == keep_matches
+        remaining = []
+        discarded = []
+        retained_marks = []
+        active_slot = 0
+        for slot, caret in enumerate(self.extra_cursors):
+            if caret.selection is not None:
+                start, end, _, _ = self._marked_bounds(doc, caret.selection)
+                if matches(doc.rope.slice(start, end)) != keep_matches:
+                    discarded.append(caret)
+                    continue
+                retained_marks.append((start, end, len(remaining)))
+            remaining.append(caret)
+            if slot < session.active_range_slot:
+                active_slot += 1
+
+        count = len(retained_marks) + int(keep_active)
+        if not count:
+            reason = "No ranges match" if keep_matches else "All ranges match"
+            raise ValueError(f"{reason}: {pattern.pattern}")
+        if not keep_active:
+            _, _, active_slot = min(retained_marks)
+            self._promote_marked_range(remaining.pop(active_slot))
+        self._release_buffer_carets(doc, discarded)
+        self.extra_cursors = remaining
+        session.active_range_slot = active_slot
+        return count
+
+    def _apply_visual_regex(self, pattern, *, prompt):
         if self.visual_anchor is None:
             self._stop_playback("Select a Visual range to search")
             return
@@ -2069,14 +2874,45 @@ class Editor:
             self._stop_playback("No previous search pattern")
             return
         try:
-            matches = list(self._visual_matches(regex.compile(pattern, regex.MULTILINE)))
-        except (regex.error, TimeoutError) as error:
+            compiled = regex.compile(pattern, regex.MULTILINE)
+            if prompt in {KEEP_MATCHES_PROMPT, REMOVE_MATCHES_PROMPT}:
+                count = self._filter_visual_regex_ranges(compiled, keep_matches=prompt == KEEP_MATCHES_PROMPT)
+                self.status = f"{count} range{'s' if count != 1 else ''} kept"
+            else:
+                split = prompt == SPLIT_MATCHES_PROMPT
+                ranges = list(self._visual_regex_ranges(compiled, split=split))
+                if not ranges:
+                    raise ValueError("No text between delimiters" if split
+                                     else f"No nonempty matches covering whole characters: {pattern}")
+                self._set_visual_ranges(ranges)
+                count = len(ranges)
+                self.status = f"{count} range{'s' if count != 1 else ''} selected" if split else (
+                    f"{count} match{'es' if count != 1 else ''} selected"
+                )
+        except (regex.error, TimeoutError, ValueError) as error:
             self._stop_playback(str(error))
             return
-        if not matches:
-            self._stop_playback(f"No nonempty matches covering whole characters: {pattern}")
-            return
+        self.search_pattern, self.search_forward = pattern, True
 
+    def _split_visual_lines(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Split a characterwise or linewise Visual selection")
+            return
+        doc = self.document
+        fragments = []
+        for item in self._visual_ranges(join_lines=False):
+            for row in range(item.first, item.last + 1):
+                start = max(item.start, doc.line_start(row))
+                end = min(item.end, doc.line_end(row))
+                if start < end:
+                    last = deque(GRAPHEME.finditer(doc.rope.slice(start, end)), maxlen=1).pop()
+                    fragments.append((start, start + last.start(), end))
+        if not fragments:
+            self._stop_playback("No selected text on any line")
+            return
+        self._set_visual_ranges(fragments)
+
+    def _set_visual_ranges(self, ranges):
         points = []
         for caret in self.extra_cursors:
             if caret.selection is not None:
@@ -2086,24 +2922,94 @@ class Editor:
         self.extra_cursors = points
         by_position = {caret.position.offset: caret for caret in points}
         rope = self.document.rope
-        for start, head, end in matches[1:]:
+        for start, head, end in ranges[1:]:
             bounds = start, end, rope.char_to_line(start), rope.char_to_line(head)
             self._store_marked_range(bounds, start, head, "visual", caret=by_position.get(start))
-        self.visual_anchor, self.cursor, _ = matches[0]
+        self.visual_anchor, self.cursor, _ = ranges[0]
         self.mode = "visual"
         self.block_replay = self.goal_column = None
         self.visual_session.commands = None
         self.visual_session.node_history.clear()
         self.follow_cursors = False
-        self.search_pattern, self.search_forward = pattern, True
-        count = len(matches)
-        self.status = f"{count} match{'es' if count != 1 else ''} selected"
+
+    def _select_reference_ranges(self, spans):
+        doc = self.document
+        ranges = []
+        for start, end in sorted(spans):
+            head = self._visual_match_head(start, end)
+            if head is None:
+                continue
+            if ranges and start < ranges[-1][2]:
+                if end > ranges[-1][2]:
+                    ranges[-1] = (ranges[-1][0], head, end)
+            else:
+                ranges.append((start, head, end))
+        if not ranges:
+            return 0
+
+        primary = next((index for index, (start, _, end) in enumerate(ranges) if start <= self.cursor < end), 0)
+        ranges.insert(0, ranges.pop(primary))
+        self._release_buffer_carets(doc, self.extra_cursors)
+        self.extra_cursors = []
+        self.visual_session = VisualSession(self.cursor)
+        self._set_visual_ranges(ranges)
+        return len(ranges)
 
     def _next_search(self, command):
         self._search(self.search_forward, command.count)
 
     def _previous_search(self, command):
         self._search(not self.search_forward, command.count)
+
+    def _tree_sitter_scopes(self):
+        scopes = self.structure.scopes_at(self.cursor) if self.structure is not None else []
+        self.status = f"Tree-sitter scopes: {' > '.join(scopes)}" if scopes else "No Tree-sitter scopes under the cursor"
+
+    def _tree_sitter_layers(self):
+        layers = self.structure.layers_at(self.cursor) if self.structure is not None else ()
+        self.status = f"Tree-sitter layers: {', '.join(layers)}" if layers else "No Tree-sitter layers for this buffer"
+
+    def _subtree_context(self):
+        return self.document, self.document.change_count, self.cursor, self.mode
+
+    def _active_subtree_popup(self):
+        popup = self._subtree_popup
+        if popup is not None and popup.context == self._subtree_context() and self.picker is None:
+            return popup
+        return None
+
+    def _tree_sitter_subtree(self):
+        nodes = self.structure.subtree(*self._code_action_bounds()) if self.structure is not None else []
+        if not nodes:
+            self.status = "No Tree-sitter subtree under the selection"
+            return
+        page = code_page(format_subtree(nodes), "tsq")
+        self._subtree_popup = Documentation("subtree", self._subtree_context(), None, [page])
+
+    def _tree_sitter_highlight_name(self):
+        if self.highlighting is None:
+            self.status = "No Tree-sitter highlighting for this buffer"
+            return
+        row, column = self.document.coordinates(self.cursor)
+        spans, = self.highlighting.visible(self.document, row, row + 1)
+        scope = highlight_scope_at(spans, column)
+        self.status = f"Tree-sitter highlight: {scope}" if scope else "No Tree-sitter highlight under the cursor"
+
+    def _character_info(self):
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        line = doc.rope.line(row)
+        if row == doc.line_count - 1:
+            line += doc.final_ending
+        match = next((match for match in GRAPHEME.finditer(line) if match.end() > column), None)
+        if match is None:
+            self.status = "No character under the cursor"
+            return
+        grapheme = match[0]
+        codepoints = " ".join(f"U+{ord(char):04X}" for char in grapheme)
+        decimal = f"  Dec {ord(grapheme)}" if len(grapheme) == 1 and grapheme.isascii() else ""
+        encoded = " + ".join(char.encode("utf-8").hex(" ") for char in grapheme)
+        self.status = f"{grapheme!r} ({codepoints}){decimal}  UTF-8 {encoded}"
 
     def _normal_position(self, offset, *, document=None, allow_eol=False):
         doc = self.document if document is None else document
@@ -2125,7 +3031,7 @@ class Editor:
         return doc.line_start(row) + columns[min(max(index + shift, 0), len(columns) - 1)]
 
     def _vertical(self, row, column, shift, *, insert=False):
-        if self.goal_column is None:
+        if self.goal_column is None or isinstance(self.goal_column, ScreenGoal):
             self.goal_column = self._display_column(row, column)
             if self.mode == "visual-block" and self.document.line(row)[column:column + 1] == "\t":
                 self.goal_column += cell_width("\t", self.goal_column, self.tab_width) - 1
@@ -2133,6 +3039,220 @@ class Editor:
         if target == row:
             return self.cursor
         return self._at_display_column(target, self.goal_column, allow_eol=insert)
+
+    def _uses_screen_rows(self):
+        return self.soft_wrap and self.viewport_size is not None and self.changes is None
+
+    def _active_pane_size(self):
+        boxes = pane_regions(self.pane_layout(), *self.viewport_size)
+        return next((height, width) for pane, _, _, height, width in boxes if pane == self._pane_id)
+
+    def _viewport_geometry(self):
+        view = self._pane_id, self._buffer.number
+        if self.viewport_size is None or self._viewport_cursor is None or self._viewport_cursor[:2] != view:
+            self._stop_playback("Viewport commands require viewport dimensions and the cursor's screen row")
+            return None
+        height, width = self._active_pane_size()
+        return height, width, min(self._viewport_cursor[2], height - 1)
+
+    def _text_width(self, width):
+        return width - 1 if width > 1 and self._gutter_diff(self._buffer) is not None else width
+
+    def _wrap_line(self, row, text, width, *, cursor_at_end=False):
+        hints = self._view_inlay_hints(self._buffer, row, row + 1)
+        hints = hints[0] if hints else ()
+        rows = list(wrap_rows(row, text, width, self.tab_width, cursor_at_end=cursor_at_end, hints=hints))
+        return rows, hints
+
+    def _screen_rows_above(self, row, column, width, limit):
+        doc = self.document
+        width = self._text_width(width)
+        text = doc.line(row)
+        rows, hints = self._wrap_line(row, text, width, cursor_at_end=column == len(text))
+        cell = screen_column(text, column, self.tab_width, hints)
+        count = bisect_right([fragment.left for fragment in rows], cell) - 1
+        for line in range(row - 1, -1, -1):
+            if count >= limit:
+                break
+            rows, _ = self._wrap_line(line, doc.line(line), width)
+            count += len(rows)
+        return count
+
+    def _visible_wrapped_rows(self, row, column, cursor_row, height, width):
+        doc = self.document
+        width = self._text_width(width)
+        text = doc.line(row)
+        rows, hints = self._wrap_line(row, text, width, cursor_at_end=column == len(text))
+        cell = screen_column(text, column, self.tab_width, hints)
+        index = bisect_right([fragment.left for fragment in rows], cell) - 1
+        visible = rows[max(0, index - cursor_row):index]
+        for line in range(row - 1, -1, -1):
+            needed = cursor_row - len(visible)
+            if not needed:
+                break
+            preceding, _ = self._wrap_line(line, doc.line(line), width)
+            visible[:0] = preceding[-needed:]
+        visible.extend(rows[index:index + height - len(visible)])
+        for line in range(row + 1, doc.line_count):
+            needed = height - len(visible)
+            if not needed:
+                break
+            following, _ = self._wrap_line(line, doc.line(line), width)
+            visible.extend(following[:needed])
+        return visible
+
+    def _word_jump_rows(self, row, column, cursor_row, height, width):
+        if self._uses_screen_rows():
+            yield from self._visible_wrapped_rows(row, column, cursor_row, height, width)
+            return
+        width = self._text_width(width)
+        top = max(0, row - cursor_row)
+        for line in range(top, min(top + height, self.document.line_count)):
+            text = self.document.line(line)
+            hints = self._view_inlay_hints(self._buffer, line, line + 1)
+            cells = display_cells(text, self.tab_width, hints[0] if hints else ())
+            yield DisplayRow(line, self.viewport_left, width, list(cells))
+
+    def _start_word_jump(self, command):
+        if self.changes is not None:
+            self._stop_playback("Word jumps require a document viewport")
+            return
+        geometry = self._viewport_geometry()
+        if geometry is None:
+            return
+        height, width, cursor_row = geometry
+        row, column = self.document.coordinates(self.cursor)
+        visible_rows = self._word_jump_rows(row, column, cursor_row, height, width)
+        candidates = []
+        for line, fragments in groupby(visible_rows, key=lambda fragment: fragment.line):
+            visible = {
+                cell.offset: fragment.continuation
+                for fragment in fragments
+                for cell in fragment.cells
+                if cell.offset is not None and fragment.left <= cell.column
+                and cell.column + cell.width <= fragment.left + fragment.width
+            }
+            text = self.document.line(line)
+            for start, _, last, _ in word_runs(text, False, keywords_only=True):
+                if start == last or start not in visible:
+                    continue
+                second = GRAPHEME.match(text, start).end()
+                if visible[start] == visible.get(second):
+                    candidates.append(WordJumpTarget(line, start, second, last))
+        if not candidates:
+            self._stop_playback("No visible words to jump to")
+            return
+        pivot = bisect_left(candidates, (row, column), key=lambda target: (target.row, target.start))
+        # Like Helix, alternate forward and backward targets around the cursor.
+        ordered = (target for pair in zip_longest(candidates[pivot:], reversed(candidates[:pivot]))
+                   for target in pair if target is not None)
+        targets = {"".join(label): target for label, target in zip(product(ascii_lowercase, repeat=2), ordered)}
+        self.word_jump = WordJump(self.document.change_count, targets)
+        self.status = "Word jump: type a label (Esc cancels)"
+
+    def _word_jump_key(self, key):
+        jump, self.word_jump = self.word_jump, None
+        if key == "<Esc>" or isinstance(key, Paste):
+            return
+        if jump.revision != self.document.change_count:
+            self._stop_playback("Word jump canceled: document changed")
+            return
+        if not jump.prefix and len(key) == 1 and any(label.startswith(key) for label in jump.targets):
+            jump.prefix = key
+            self.word_jump = jump
+            self.status = f"Word jump: {key}…"
+            return
+        target = jump.targets.get(jump.prefix + key) if jump.prefix else None
+        if target is None:
+            self._stop_playback("No such word jump label")
+            return
+
+        start = self.document.offset(target.row, target.start)
+        position = start
+        if self.visual_anchor is not None and start >= self.visual_anchor:
+            position = self.document.offset(target.row, target.last)
+        if position != self.cursor:
+            self._record_jump(self._buffer, self.cursor, precise=True)
+            self.cursor = position
+            self.goal_column = None
+            if self.visual_session is not None:
+                self.visual_session.commands = None
+                self.visual_session.node_history.clear()
+
+    def _view_word_jump_labels(self, top, end):
+        jump = self.word_jump
+        if jump is None or jump.revision != self.document.change_count:
+            return []
+        rows = [[] for _ in range(end - top)]
+        for label, target in jump.targets.items():
+            if label.startswith(jump.prefix) and top <= target.row < end:
+                rows[target.row - top].extend([[target.start, label[0]], [target.second, label[1]]])
+        return rows
+
+    def _viewport_target(self, motion, count, row, column, *, allow_eol):
+        geometry = self._viewport_geometry()
+        if geometry is None:
+            return None
+        height, width, cursor_row = geometry
+        doc = self.document
+        wrapped = self._uses_screen_rows()
+        if wrapped:
+            rows = self._visible_wrapped_rows(row, column, cursor_row, height, width)
+            last = len(rows) - 1
+        else:
+            top = max(0, row - cursor_row)
+            last = min(height, doc.line_count - top) - 1
+        destination = {"H": min(count - 1, last), "M": last // 2, "L": max(0, last - count + 1)}[motion]
+        if not wrapped:
+            self._viewport_cursor = self._pane_id, self._buffer.number, destination
+            return self._normal_position(self._first_nonblank(top + destination), allow_eol=allow_eol)
+        for index in sorted(range(len(rows)), key=lambda index: abs(index - destination)):
+            fragment = rows[index]
+            text = doc.line(fragment.line)
+            eol = len(text) if not text or (allow_eol and fragment.line == row and column == len(text)) else None
+            offset = fragment.cursor_offset(0, eol=eol)
+            if offset is None:
+                continue
+            first_nonblank = next(
+                (cell.offset for cell in fragment.cells if cell.offset is not None and cell.column >= fragment.left
+                 and text[cell.offset] not in " \t"), offset,
+            )
+            self._viewport_cursor = self._pane_id, self._buffer.number, index
+            return doc.line_start(fragment.line) + first_nonblank
+        return self.cursor
+
+    def _screen_vertical(self, row, column, shift, width, *, allow_eol, count_virtual_rows=False):
+        doc = self.document
+        width = self._text_width(width)
+        step = 1 if shift > 0 else -1
+        remaining = abs(shift)
+        target = self.cursor
+        distance = traveled = 0
+        goal = self.goal_column
+        for line in range(row, doc.line_count if step > 0 else -1, step):
+            text = doc.line(line)
+            at_end = not text or (line == row and column == len(text))
+            rows, hints = self._wrap_line(line, text, width, cursor_at_end=at_end)
+            if line == row:
+                cell = screen_column(text, column, self.tab_width, hints)
+                index = bisect_right([fragment.left for fragment in rows], cell) - 1
+                if not isinstance(goal, ScreenGoal) or (goal.width, goal.revision) != (width, doc.change_count):
+                    goal = self.goal_column = ScreenGoal(cell - rows[index].left, width, doc.change_count)
+                rows = rows[index + 1:] if step > 0 else rows[:index]
+            eol = len(text) if allow_eol or not text else None
+            start = doc.line_start(line)
+            for fragment in rows[::step]:
+                distance += step
+                offset = fragment.cursor_offset(goal.column, eol=eol)
+                if count_virtual_rows or offset is not None:
+                    remaining -= 1
+                if offset is None:
+                    continue
+                target = start + offset
+                traveled = distance
+                if remaining <= 0:
+                    return target, traveled
+        return target, traveled
 
     def _display_column(self, row, column):
         return self._display_text(self.document.line(row)[:column], 0)
@@ -2156,12 +3276,14 @@ class Editor:
     def _word(self, motion, count, *, operator=False, include_current=False):
         doc = self.document
         row, column = doc.coordinates(self.cursor)
-        direction = -1 if motion.lower() == "b" else 1
-        edge = motion.lower() == "e"
+        direction = -1 if motion in {"b", "B", "[w", "[W"} else 1
+        edge = motion in WORD_END_MOTIONS
+        subwords = motion in SUBWORD_MOTIONS
+        big = motion in {"W", "B", "E"}
         previous_row = row
         for target in range(row, doc.line_count if direction > 0 else -1, direction):
             line = doc.line(target)
-            offsets = [last if edge else start for start, _, last, blank in word_runs(line, motion.isupper())
+            offsets = [last if edge else start for start, _, last, blank in word_runs(line, big, subwords=subwords)
                        if not blank]
             if not line and not edge:
                 offsets.append(0)
@@ -2181,6 +3303,34 @@ class Editor:
         if direction < 0:
             return 0
         return doc.line_end(doc.line_count - 1)
+
+    def _paragraph(self, row, motion, count, *, operator):
+        doc = self.document
+        forward = motion == "}"
+        edge = doc.line_count - 1 if forward else 0
+        step = 1 if forward else -1
+        seen_text = bool(doc.line(row))
+        target = edge
+        for candidate in range(row + step, edge + step, step):
+            line = doc.line(candidate)
+            boundary = not line or line.startswith("\f") or (
+                line.startswith(".") and line[1:3].ljust(2) in PARAGRAPH_MACROS
+            )
+            if boundary and (seen_text or line):
+                count -= 1
+                if not count:
+                    target = candidate
+                    break
+                seen_text = False
+            seen_text = seen_text or bool(line)
+        if count > 1:
+            self._stop_playback("Not enough paragraph boundaries")
+            return None
+        if forward and target == edge:
+            end = doc.line_end(target)
+            # The final character is included when a forward motion reaches EOF.
+            return end if operator else self._normal_position(end)
+        return doc.line_start(target)
 
     def _find_arguments(self, command):
         if command.motion == "," and self.last_find is not None:
@@ -2334,27 +3484,39 @@ class Editor:
             return
         self._select_range(*bounds[:2])
 
-    def _select_range(self, start, end):
+    def _select_range(self, start, end, *, backward=None):
         if start >= end:
             return
-        doc = self.document
-        row, column = doc.coordinates(end)
-        last = self._normal_position(end - 1) if column else doc.line_end(row - 1)
-        backward = self.visual_anchor is not None and self.cursor < self.visual_anchor
+        if backward is None:
+            backward = self.visual_anchor is not None and self.cursor < self.visual_anchor
         if self.visual_session is None:
             self.visual_session = VisualSession(self.cursor)
-        self.visual_anchor, self.cursor = (last, start) if backward else (start, last)
+        self.visual_anchor, self.cursor = self._range_endpoints(start, end, backward=backward)
         self.goal_column = None
         self.mode = "visual"
 
+    def _inclusive_selection_end(self, end):
+        doc = self.document
+        row, column = doc.coordinates(end)
+        return self._normal_position(end - 1) if column else doc.line_end(row - 1)
+
+    def _visual_match_head(self, start, end):
+        if start >= end or start != self._normal_position(start, allow_eol=True):
+            return None
+        head = self._inclusive_selection_end(end)
+        if self._selection_bounds(self.document, start, head, "visual")[1] == end:
+            return head
+        return None
+
     def _syntax_object(self, command):
         if self.structure is None:
-            self._stop_playback("Syntax text objects are available in Python and Rust buffers")
+            self._stop_playback("Syntax text objects require a syntax tree")
             return None
         kind = SYNTAX_KINDS[command.motion[-1]]
         result = self.structure.text_object(self.cursor, kind, command.count, around=command.motion[0] == "a")
         if result is None:
-            self._stop_playback(f"No matching {kind} text object")
+            label = "XML element" if kind == "xml-element" else kind
+            self._stop_playback(f"No matching {label} text object")
         return result
 
     def _distinct_syntax_carets(self, command, primary, others):
@@ -2399,16 +3561,87 @@ class Editor:
         start, end = self._code_action_bounds()
         if self.visual_anchor is None:
             end = start
+        if command.text in {"children", "siblings"}:
+            self._select_related_syntax_nodes(start, end, siblings=command.text == "siblings")
+            return
         bounds = self.structure.named_selection(start, end, command.text)
         if bounds is None or bounds[0] == bounds[1]:
             self._stop_playback("No matching syntax node")
             return
         previous = self.cursor, self.visual_anchor, self.mode, self.goal_column
-        self._select_range(*bounds)
+        backward = {"previous": True, "next": False}.get(command.text)
+        self._select_range(*bounds, backward=backward)
         if command.text == "expand":
             self.visual_session.node_history.append(previous)
         else:
             self.visual_session.node_history.clear()
+
+    def _select_related_syntax_nodes(self, start, end, *, siblings):
+        doc = self.document
+        related = partial(self.structure.named_children, siblings=siblings)
+        active_nodes = related(start, end)
+        sources = [
+            (caret, related(*self._marked_bounds(doc, caret.selection)[:2]) if caret.selection is not None else [])
+            for caret in self.extra_cursors
+        ]
+        session = self.visual_session
+        slot = min(session.active_range_slot, len(sources)) if session is not None else 0
+        sources.insert(slot, (None, active_nodes))
+        if not any(nodes for _, nodes in sources):
+            self._stop_playback("No named syntax siblings" if siblings else "No named syntax children")
+            return
+
+        # The active range's direction takes precedence when other marks select
+        # the same siblings.
+        seen = set(active_nodes) if siblings else set()
+        self.extra_cursors = []
+        for caret, nodes in sources:
+            if caret is None:
+                slot = len(self.extra_cursors)
+                backward = self.visual_anchor is not None and self.cursor < self.visual_anchor
+                if nodes:
+                    left, right = nodes[0]
+                    self._select_range(self._normal_position(left, allow_eol=True), right)
+                    nodes = nodes[1:]
+            elif not nodes:
+                self.extra_cursors.append(caret)
+                continue
+            else:
+                anchor, head = self._marked_endpoints(doc, caret.selection)
+                backward = head < anchor
+                self._release_caret(caret)
+            for left, right in nodes:
+                if siblings and caret is not None:
+                    span = left, right
+                    if span in seen:
+                        continue
+                    seen.add(span)
+                first = self._normal_position(left, allow_eol=True)
+                last = self._inclusive_selection_end(right)
+                bounds = self._selection_bounds(doc, first, last, "visual")
+                anchor, head = (last, first) if backward else (first, last)
+                self._store_marked_range(bounds, anchor, head, "visual")
+
+        if self.visual_session is not None:
+            self.visual_session.active_range_slot = slot
+            self.visual_session.commands = None
+            self.visual_session.node_history.clear()
+        self.follow_cursors = False
+
+    def _parent_node_target(self, count, *, forward, allow_eol):
+        if self.structure is None:
+            self._stop_playback("Parent-node motions require a recognized language")
+            return None
+
+        target = self.cursor
+        for start, end in self.structure.enclosing_nodes(*self._code_action_bounds()):
+            boundary = self._normal_position(end if forward else start, allow_eol=allow_eol)
+            if (forward and boundary > target) or (not forward and boundary < target):
+                target = boundary
+                count -= 1
+                if not count:
+                    break
+        return target if target != self.cursor else None
 
     def _motion_target(self, command, *, insert=False, operator=False):
         doc = self.document
@@ -2416,13 +3649,16 @@ class Editor:
         motion, count = command.motion, command.count
         if motion in SYNTAX_MOTIONS:
             if self.structure is None:
-                self._stop_playback("Syntax motions are available in Python and Rust buffers")
+                self._stop_playback("Syntax motions require a syntax tree")
                 return None
-            kind = SYNTAX_KINDS[motion[1]]
+            kind = SYNTAX_MOTION_KINDS[motion[1]]
             target = self.structure.motion(self.cursor, kind, count, forward=motion[0] == "]")
             if target is None:
-                self._stop_playback(f"No {'next' if motion[0] == ']' else 'previous'} {kind}")
+                label = "XML element" if kind == "xml-element" else kind
+                self._stop_playback(f"No {'next' if motion[0] == ']' else 'previous'} {label}")
             return target
+        if motion in NODE_BOUNDARY_MOTIONS:
+            return self._parent_node_target(count, forward=motion == "me", allow_eol=insert)
         if motion in FIND_MOTIONS:
             return self._find_target(command, row, column)
         if motion == "%":
@@ -2434,12 +3670,35 @@ class Editor:
         if motion in {"h", "l"}:
             return self._horizontal(row, column, count if motion == "l" else -count,
                                     insert=insert or operator)
-        if motion in {"j", "k"}:
-            return self._vertical(row, column, count if motion == "j" else -count, insert=insert)
-        if motion in {"w", "W", "b", "B", "e", "E"}:
-            return self._word(motion, count, operator=operator and motion in {"w", "W"})
+        if motion in {"j", "k"} | SCREEN_MOTIONS:
+            shift = count if motion.endswith("j") else -count
+            if motion in SCREEN_MOTIONS and self._uses_screen_rows():
+                _, width = self._active_pane_size()
+                target, _ = self._screen_vertical(row, column, shift, width, allow_eol=insert)
+                return target
+            return self._vertical(row, column, shift, insert=insert)
+        if motion in PAGE_MOTIONS:
+            if self.viewport_size is None:
+                self._stop_playback("Page motions require viewport dimensions")
+                return None
+            height, width = self._active_pane_size()
+            rows = max(1, height // 2) if motion.startswith("half_") else height
+            shift = rows * count * (1 if motion.endswith("_down") else -1)
+            if self._uses_screen_rows():
+                target, _ = self._screen_vertical(row, column, shift, width, allow_eol=insert, count_virtual_rows=True)
+                return target
+            return self._vertical(row, column, shift, insert=insert)
+        if motion in VIEWPORT_MOTIONS:
+            return self._viewport_target(motion, count, row, column, allow_eol=insert)
+        if motion in WORD_MOTIONS:
+            return self._word(motion, count, operator=operator and motion in WORD_START_TO_END)
+        if motion in PARAGRAPH_MOTIONS:
+            return self._paragraph(row, motion, count, operator=operator)
         if motion == "0":
             return doc.line_start(row)
+        if motion == "|":
+            self.goal_column = count - 1
+            return self._at_display_column(row, self.goal_column, allow_eol=insert)
         if motion == "$":
             return doc.line_end(min(row + count - 1, doc.line_count - 1))
         if motion == "next_line":
@@ -2457,18 +3716,91 @@ class Editor:
         line = self.document.line(row)
         return self.document.line_start(row) + len(line) - len(line.lstrip(" \t"))
 
+    def _align_view(self, command):
+        if self.changes is not None:
+            return
+        if command.text == "horizontal-center":
+            if not self.soft_wrap:
+                self._request_view_alignment(command.text)
+            return
+        doc = self.document
+        if command.counted:
+            row, column = doc.coordinates(self.cursor)
+            target = min(command.count, doc.line_count) - 1
+            if target != row:
+                self._record_jump(self._buffer, self.cursor)
+                self.cursor = self._normal_position(doc.offset(target, column), allow_eol=self.visual_anchor is not None)
+                self.goal_column = None
+                if self.visual_session is not None:
+                    self.visual_session.commands = None
+                    self.visual_session.node_history.clear()
+        self._request_view_alignment(command.text)
+
+    def _scroll_view(self, command):
+        if self.changes is not None:
+            return
+        geometry = self._viewport_geometry()
+        if geometry is None:
+            return
+        height, width, previous_row = geometry
+        scroll = command.count if command.text == "down" else -command.count
+        screen_row = previous_row - scroll
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        wrapped = self._uses_screen_rows()
+        if scroll < 0:
+            # Do not push the cursor upward if the viewport reaches the start of the document.
+            above = self._screen_rows_above(row, column, width, screen_row) if wrapped else row
+            screen_row = min(screen_row, above)
+        shift = min(max(0, screen_row), height - 1) - screen_row
+        if shift:
+            visual = self.visual_anchor is not None
+            if wrapped:
+                target, traveled = self._screen_vertical(row, column, shift, width, allow_eol=visual,
+                                                         count_virtual_rows=True)
+            else:
+                target = self._vertical(row, column, shift, insert=visual)
+                traveled = doc.coordinates(target)[0] - row
+            screen_row += traveled
+            if target != self.cursor:
+                self.cursor = target if visual else self._normal_position(target)
+                if self.visual_session is not None:
+                    self.visual_session.commands = None
+                    self.visual_session.node_history.clear()
+        screen_row = min(max(0, screen_row), height - 1)
+        self._viewport_cursor = self._pane_id, self._buffer.number, screen_row
+        self._request_view_alignment(screen_row)
+
+    def _request_view_alignment(self, placement):
+        pane = self._panes[self._pane_id]
+        self._clear_view_alignment(pane, self._buffer)
+        self._view_alignment_sequence += 1
+        pane.alignments[self._buffer.number] = ViewAlignment(
+            self._view_alignment_sequence, placement, self.document.track(self.cursor, right=False),
+        )
+
+    @staticmethod
+    def _clear_view_alignment(pane, buffer):
+        alignment = pane.alignments.pop(buffer.number, None)
+        if alignment is not None:
+            buffer.document.release(alignment.position)
+
     def _motion(self, command):
         visual = self.visual_anchor is not None
         target = self._motion_target(command, insert=visual)
         if target is None:
             return
-        if self.playback is not None and target == self.cursor and command.motion in {"h", "j", "k", "l"}:
+        if (self.playback is not None and target == self.cursor
+                and command.motion in {"h", "j", "k", "l"} | SCREEN_MOTIONS | PARAGRAPH_MOTIONS | PAGE_MOTIONS):
             self._stop_playback("Motion reached a document boundary")
-        if command.motion in {"gg", "G", "%"}:
+        moved = target != self.cursor
+        if command.motion in {"gg", "G", "%"} or (command.motion in PARAGRAPH_MOTIONS | VIEWPORT_MOTIONS and moved):
             self._record_jump(self._buffer, self.cursor)
         elif command.motion in SYNTAX_MOTIONS:
             self._record_jump(self._buffer, self.cursor, precise=True)
         self.cursor = target if visual else self._normal_position(target)
+        if moved and command.motion in PAGE_MOTIONS and self.changes is None:
+            self._request_view_alignment("keep-row")
         if command.motion == "$":
             self.goal_column = float("inf")
 
@@ -2533,6 +3865,34 @@ class Editor:
         self.insert_start = self.cursor
         self.insert_linewise = True
 
+    def _add_blank_lines(self, command):
+        doc = self.document
+        above = command.text == "above"
+        row = doc.coordinates(self.cursor)[0]
+        if self.visual_anchor is not None:
+            anchor_row = doc.coordinates(self.visual_anchor)[0]
+            row = min(row, anchor_row) if above else max(row, anchor_row)
+        if above:
+            offset = doc.line_start(row)
+        elif row + 1 < doc.line_count:
+            offset = doc.line_start(row + 1)
+        else:
+            offset = doc.line_end(row)
+        text = doc.line_ending * command.count
+        doc.begin(self.cursor)
+        doc.replace(offset, offset, text)
+        if above:
+            self.cursor += len(text)
+            if self.visual_anchor is not None:
+                self.visual_anchor += len(text)
+        session = self.visual_session
+        if session is not None:
+            if offset < session.origin or (above and offset == session.origin):
+                session.origin += len(text)
+            session.node_history.clear()
+            session.commands = None
+        doc.commit(self.cursor)
+
     def _line_indent(self, line):
         enabled = self.config.auto_indent
         if enabled is False or (enabled is None and self.language is None):
@@ -2542,7 +3902,7 @@ class Editor:
     def _python_indent(self, row, prefix):
         doc = self.document
         first = max(0, row - PYTHON_CONTEXT_LINES + 1)
-        return python_indent([doc.line(index) for index in range(first, row)] + [prefix], self.tab_width)
+        return python_indent([doc.line(index) for index in range(first, row)] + [prefix], self._indent_unit())
 
     def _type(self, text):
         self.document.replace(self.cursor, self.cursor, text)
@@ -2727,14 +4087,15 @@ class Editor:
             self.autoindent = ""
 
     def _tab(self, command):
-        if not self.language:
+        width = self.indent_style
+        if not width:
             self._type("\t")
             return
         row, column = self.document.coordinates(self.cursor)
         cells = 0
         for match in GRAPHEME.finditer(self.document.line(row)[:column]):
             cells += cell_width(match[0], cells, self.tab_width)
-        self._type(" " * (self.tab_width - cells % self.tab_width))
+        self._type(" " * (width - cells % width))
 
     def _insert_indent(self, command):
         self._shift_insert_lines(indent=True)
@@ -2803,11 +4164,16 @@ class Editor:
         self.cursor = self._horizontal(row, column, -1, insert=True)
         if block_cursor is not None:
             self.cursor = self._normal_position(block_cursor)
-        redo_cursor = doc.pending.before_cursor if self.insert_linewise else self.insert_start
+        redo_cursor = self._insert_redo_cursor()
         if block_cursor is not None:
             redo_cursor = self.cursor
-        doc.commit(min(redo_cursor, len(doc.rope)))
+        doc.commit(redo_cursor)
         self.mode = "normal"
+
+    def _insert_redo_cursor(self):
+        doc = self.document
+        start = doc.pending.before_cursor if self.insert_linewise else self.insert_start
+        return min(start, len(doc.rope))
 
     def _line_operation(self, first, last, command, *, first_nonblank=False):
         doc = self.document
@@ -2888,6 +4254,111 @@ class Editor:
             self.goal_column = None
         self.cursor = self._normal_position(self.cursor)
 
+    def _collapse_visual_ranges(self, command):
+        self._visual_exit(command)
+        doc = self.document
+        for caret in self.extra_cursors:
+            selection = caret.selection
+            if selection is not None:
+                # Keep the tracked head so undo and redo still follow this endpoint.
+                doc.release(caret.position)
+                doc.release(selection.anchor)
+                caret.position = selection.head
+                caret.position.offset = self._normal_position(caret.position.offset)
+                caret.selection = None
+                caret.column = None
+        self._merge_carets(self.cursor)
+
+    def _keep_primary_selection(self, command):
+        self._release_buffer_carets(self.document, self.extra_cursors)
+        self.extra_cursors = []
+        self.visual_session.active_range_slot = 0
+
+    def _select_all(self, command):
+        if self.visual_session is None:
+            self.visual_session = VisualSession(self.cursor)
+        self.visual_session.commands = []
+        end = len(self.document.rope)
+        self.visual_anchor = 0
+        self.cursor = self._inclusive_selection_end(end) if end else 0
+        self.mode = "visual"
+        self.block_replay = self.goal_column = None
+        self._keep_primary_selection(command)
+
+    def _adjust_line_bounds(self, command):
+        doc = self.document
+        rectangular = self.mode == "visual-block"
+        if command.text == "shrink" and rectangular:
+            self._stop_playback("Shrink characterwise or linewise Visual ranges")
+            return
+        if self.visual_anchor is None:
+            row = doc.rope.char_to_line(self.cursor)
+            active = self._line_bound_endpoints(self.cursor, self.cursor, row, row, command, backward=False)
+            self.visual_session = VisualSession(self.cursor)
+        else:
+            active = self._line_bound_endpoints(
+                *self._visual_bounds(), command, backward=self.cursor < self.visual_anchor, rectangular=rectangular,
+            )
+        if active is not None:
+            self.visual_anchor, self.cursor = active
+            self.mode = "visual"
+            self.block_replay = self.goal_column = None
+
+        for caret in self.extra_cursors:
+            selection = caret.selection
+            if selection is None:
+                continue
+            anchor, head = self._marked_endpoints(doc, selection)
+            endpoints = self._line_bound_endpoints(
+                *self._marked_bounds(doc, selection), command, backward=head < anchor,
+            )
+            if endpoints is not None and (selection.mode != "visual" or endpoints != (anchor, head)):
+                bounds = self._selection_bounds(doc, *endpoints, "visual")
+                self._replace_marked_range(caret, bounds, *endpoints, "visual")
+
+    def _line_bound_endpoints(self, start, end, first, last, command, *, backward, rectangular=False):
+        if command.text == "extend":
+            return self._range_endpoints(*self._line_bounds(first, last), backward=backward)
+        doc = self.document
+        if command.text in {"above", "below", "select-above", "select-below"}:
+            if start < end and not rectangular:
+                last = doc.rope.char_to_line(end - 1)
+            count = command.count
+            if rectangular or (start, end) != self._line_bounds(first, last):
+                count -= 1
+            above = command.text in {"above", "select-above"}
+            # Selection motions keep the existing anchor line. Extension
+            # instead anchors the far line so it always grows the range.
+            starts_backward = backward if command.text.startswith("select-") else above
+            anchor, head = (last, first) if starts_backward else (first, last)
+            if above:
+                head = max(0, head - count)
+            else:
+                head = min(head + count, doc.line_count - 1)
+            first, last = sorted((anchor, head))
+            return self._range_endpoints(
+                *self._line_bounds(first, last), backward=head < anchor or (head == anchor and above),
+            )
+        if start >= end:
+            return None
+
+        first = doc.rope.char_to_line(start)
+        last = doc.rope.char_to_line(end - 1)
+        if first == last:
+            return None
+        left, right = self._line_bounds(first, last)
+        if (start, end) == (left, right):
+            return None
+        if start != left:
+            left = doc.line_start(first + 1)
+        if end != right:
+            right = doc.line_start(last)
+        return self._range_endpoints(left, right, backward=backward)
+
+    def _range_endpoints(self, start, end, *, backward):
+        stop = self._inclusive_selection_end(end) if start < end else start
+        return (stop, start) if backward else (start, stop)
+
     def _forget_selection(self, buffer):
         previous = buffer.last_selection
         if previous is not None:
@@ -2925,7 +4396,18 @@ class Editor:
         if self.mode == "visual-block" and command.text == "O":
             self._swap_block_corners()
             return
+        ensure_forward = command.text == "forward"
+        all_ranges = command.text == "all" or ensure_forward
+        if all_ranges:
+            for caret in self.extra_cursors:
+                selection = caret.selection
+                if selection is not None and (not ensure_forward or selection.head.offset < selection.anchor.offset):
+                    caret.selection = replace(selection, anchor=selection.head, head=selection.anchor)
+        if ensure_forward and self.cursor >= self.visual_anchor:
+            return
         self.cursor, self.visual_anchor = self.visual_anchor, self.cursor
+        if all_ranges and self.mode == "visual-block" and self.goal_column == float("inf"):
+            return
         self.goal_column = None
 
     def _block_rectangle(self, *, view=None, tab_width=None):
@@ -2993,27 +4475,225 @@ class Editor:
             caret = Caret(doc.track(bounds[0], undoable=True))
             self.extra_cursors.append(caret)
         caret.selection = MarkedSelection(doc.track(anchor, undoable=True), doc.track(head, undoable=True), mode,
-                                          doc.change_count, bounds)
+                                           doc.change_count, bounds)
+
+    def _park_active_range(self, slot):
+        self._store_marked_range(self._visual_bounds(), self.visual_anchor, self.cursor, self.mode)
+        self.extra_cursors.insert(slot, self.extra_cursors.pop())
+
+    def _replace_marked_range(self, caret, bounds, anchor, head, mode):
+        doc = self.document
+        self._release_marked_selection(doc, caret)
+        if caret.position.offset != bounds[0]:
+            doc.release(caret.position)
+            caret.position = doc.track(bounds[0], undoable=True)
+        self._store_marked_range(bounds, anchor, head, mode, caret=caret)
 
     def _marked_bounds(self, document, selection):
         if selection.revision == document.change_count:
             return selection.bounds
-        anchor = self._normal_position(selection.anchor.offset, document=document, allow_eol=True)
-        head = self._normal_position(selection.head.offset, document=document, allow_eol=True)
+        anchor, head = self._marked_endpoints(document, selection)
         return self._selection_bounds(document, anchor, head, selection.mode)
 
-    def _visual_ranges(self, *, join_lines):
+    def _marked_endpoints(self, document, selection):
+        if selection.revision == document.change_count:
+            return selection.anchor.offset, selection.head.offset
+        anchor = self._normal_position(selection.anchor.offset, document=document, allow_eol=True)
+        head = self._normal_position(selection.head.offset, document=document, allow_eol=True)
+        return anchor, head
+
+    def _trimmed_visual_endpoints(self, start, end, *, backward):
+        text = self.document.rope.slice(start, end)
+        without_leading = text.lstrip()
+        if not without_leading:
+            return None
+        # Snap to whole graphemes, including when whitespace has a combining mark.
+        first = self._normal_position(end - len(without_leading))
+        last = self._inclusive_selection_end(start + len(text.rstrip()))
+        return (last, first) if backward else (first, last)
+
+    def _trim_visual_ranges(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Trim characterwise or linewise Visual ranges")
+            return
+
+        doc = self.document
+        active = self._trimmed_visual_endpoints(*self._visual_bounds()[:2], backward=self.cursor < self.visual_anchor)
+        remaining = []
+        for caret in self.extra_cursors:
+            selection = caret.selection
+            if selection is not None:
+                anchor, head = self._marked_endpoints(doc, selection)
+                bounds = self._marked_bounds(doc, selection)
+                trimmed = self._trimmed_visual_endpoints(*bounds[:2], backward=head < anchor)
+                if trimmed is None:
+                    self._release_caret(caret)
+                    continue
+                if trimmed != (anchor, head) or selection.mode != "visual":
+                    bounds = self._selection_bounds(doc, *trimmed, "visual")
+                    self._replace_marked_range(caret, bounds, *trimmed, "visual")
+            remaining.append(caret)
+        self.extra_cursors = remaining
+
+        if active is None:
+            promoted = max((caret for caret in remaining if caret.selection is not None),
+                           key=lambda caret: self._marked_bounds(doc, caret.selection)[:2], default=None)
+            if promoted is None:
+                self._visual_exit(command)
+                return
+            active = self._marked_endpoints(doc, promoted.selection)
+            self.extra_cursors.remove(promoted)
+            self._release_caret(promoted)
+
+        self.visual_anchor, self.cursor = active
+        self.mode = "visual"
+        self.goal_column = None
+        self.visual_session.commands = None
+        self.visual_session.node_history.clear()
+
+    def _activate_visual_range(self, command):
+        remove_active = command.text == "remove"
+        if not self._has_marked_ranges():
+            if remove_active:
+                self._stop_playback("No other Visual ranges")
+            return
+        if self.mode == "visual-block" and not remove_active:
+            self._stop_playback("Activate characterwise or linewise Visual ranges")
+            return
+
+        doc = self.document
+        session = self.visual_session
+        bounds = self._visual_bounds()
+        active_span = bounds[:2]
+        if self.mode == "visual-block":
+            rect = self._block_rectangle()
+            right = rect.right if rect.right is not None else float("inf")
+            active_span = (self._at_display_column(rect.first, rect.left, allow_eol=True),
+                           self._at_display_column(rect.last, right, allow_eol=True))
+        # Keep a slot for the active range so ranges with identical spans have
+        # a stable order when they trade places.
+        slots = self.extra_cursors.copy()
+        active_slot = min(session.active_range_slot, len(slots))
+        slots.insert(active_slot, None)
+        active = (active_span, active_slot)
+        ordered = [active]
+        ordered.extend((self._marked_bounds(doc, caret.selection)[:2], slot)
+                       for slot, caret in enumerate(slots) if caret is not None and caret.selection is not None)
+        ordered.sort()
+        if command.text in {"first", "last"}:
+            index = 0 if command.text == "first" else -1
+        elif remove_active:
+            index = ordered.index(active)
+            index += 1 if index < len(ordered) - 1 else -1
+        else:
+            step = command.count if command.text == "forward" else -command.count
+            index = (ordered.index(active) + step) % len(ordered)
+        _, next_slot = ordered[index]
+        if next_slot == active_slot:
+            return
+
+        if remove_active:
+            slots.pop(active_slot)
+            if next_slot > active_slot:
+                next_slot -= 1
+        else:
+            parked = Caret(doc.track(bounds[0], undoable=True))
+            self._store_marked_range(bounds, self.visual_anchor, self.cursor, self.mode, caret=parked)
+            slots[active_slot] = parked
+        self._promote_marked_range(slots.pop(next_slot))
+        self.extra_cursors = slots
+        session.active_range_slot = next_slot
+
+    def _promote_marked_range(self, caret):
+        self.visual_anchor, self.cursor = self._marked_endpoints(self.document, caret.selection)
+        self.mode = caret.selection.mode
+        self._release_caret(caret)
+        self.block_replay = self.goal_column = None
+        self.visual_session.commands = None
+        self.visual_session.node_history.clear()
+
+    def _copy_visual_ranges(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Copy characterwise or linewise Visual ranges")
+            return
+
+        doc = self.document
+        session = self.visual_session
+        active = self.visual_anchor, self.cursor, self.mode
+        sources = [(None, *active)]
+        sources.extend((caret, *self._marked_endpoints(doc, caret.selection), caret.selection.mode)
+                       for caret in self.extra_cursors if caret.selection is not None)
+        known = {}
+        for caret, anchor, head, mode in sources:
+            start, end, _, _ = self._selection_bounds(doc, anchor, head, mode)
+            known.setdefault((start, end, mode), caret)
+
+        slot = min(session.active_range_slot, len(self.extra_cursors))
+        original_count = len(self.extra_cursors)
+        promoted = None
+        direction = -1 if command.text == "above" else 1
+        for caret, anchor, head, mode in sources:
+            for bounds, new_anchor, new_head in self._visual_range_copies(
+                anchor, head, mode, direction, command.count,
+            ):
+                key = bounds[0], bounds[1], mode
+                if key not in known:
+                    self._store_marked_range(bounds, new_anchor, new_head, mode)
+                    known[key] = self.extra_cursors[-1]
+                if caret is None:
+                    promoted = known[key]
+
+        if promoted is not None:
+            self._park_active_range(slot)
+            next_slot = self.extra_cursors.index(promoted)
+            self._promote_marked_range(self.extra_cursors.pop(next_slot))
+            session.active_range_slot = next_slot
+        elif len(self.extra_cursors) != original_count:
+            session.commands = None
+            session.node_history.clear()
+
+    def _visual_range_copies(self, anchor, head, mode, direction, count):
+        doc = self.document
+        anchor_row, anchor_offset = doc.coordinates(anchor)
+        head_row, head_offset = doc.coordinates(head)
+        anchor_column = self._display_column(anchor_row, anchor_offset)
+        head_column = self._display_column(head_row, head_offset)
+        step = direction * (abs(anchor_row - head_row) + 1)
+        limit = doc.line_count - max(anchor_row, head_row) if direction > 0 else -min(anchor_row, head_row) - 1
+
+        for offset in range(step, limit, step):
+            if mode == "visual-line":
+                new_anchor = doc.line_start(anchor_row + offset)
+                new_head = doc.line_start(head_row + offset)
+            else:
+                new_anchor = self._at_display_column(anchor_row + offset, anchor_column, allow_eol=True)
+                new_head = self._at_display_column(head_row + offset, head_column, allow_eol=True)
+                if (self._display_column(*doc.coordinates(new_anchor)) != anchor_column
+                        or self._display_column(*doc.coordinates(new_head)) != head_column):
+                    continue
+            bounds = self._selection_bounds(doc, new_anchor, new_head, mode)
+            if bounds[0] < bounds[1]:
+                yield bounds, new_anchor, new_head
+                count -= 1
+                if not count:
+                    return
+
+    def _ordered_visual_ranges(self):
         doc = self.document
         ranges = [VisualRange(*self._visual_bounds(), self.mode == "visual-line", True, [])]
         for caret in self.extra_cursors:
             if caret.selection is not None:
                 ranges.append(VisualRange(*self._marked_bounds(doc, caret.selection),
                                           caret.selection.mode == "visual-line", False, [caret]))
+        return sorted(ranges, key=lambda item: (item.start, item.end))
+
+    def _visual_ranges(self, *, join_lines, merge="overlapping"):
         merged = []
-        for current in sorted(ranges, key=lambda item: (item.start, item.end)):
+        for current in self._ordered_visual_ranges():
             previous = merged[-1] if merged else None
             if previous is not None and (
-                current.start < previous.end or current.start == previous.start
+                merge == "all" or current.start < previous.end or current.start == previous.start
+                or (merge == "touching" and current.start == previous.end)
                 or (join_lines and current.linewise and previous.linewise and current.first <= previous.last + 1)
             ):
                 previous.end = max(previous.end, current.end)
@@ -3024,6 +4704,42 @@ class Editor:
             else:
                 merged.append(current)
         return merged
+
+    def _merge_visual_ranges(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Merge characterwise or linewise Visual ranges")
+            return
+        doc = self.document
+        retired = set()
+        for item in self._visual_ranges(join_lines=False, merge=command.text):
+            if len(item.carets) + item.primary < 2:
+                continue
+            mode = "visual-line" if item.linewise else "visual"
+            if item.linewise:
+                last = doc.line_start(item.last)
+            else:
+                last = self._inclusive_selection_end(item.end) if item.start < item.end else item.start
+            if item.primary:
+                backward = self.cursor < self.visual_anchor
+                self.visual_anchor, self.cursor = (last, item.start) if backward else (item.start, last)
+                self.mode = mode
+                self.goal_column = None
+                self.visual_session.commands = None
+                self.visual_session.node_history.clear()
+                redundant = item.carets
+            else:
+                caret, *redundant = item.carets
+                backward = caret.selection.head.offset < caret.selection.anchor.offset
+                anchor, head = (last, item.start) if backward else (item.start, last)
+                bounds = self._selection_bounds(doc, anchor, head, mode)
+                self._release_marked_selection(doc, caret)
+                caret.position.offset = item.start
+                self._store_marked_range(bounds, anchor, head, mode, caret=caret)
+            for caret in redundant:
+                retired.add(id(caret))
+                self._release_caret(caret)
+        if retired:
+            self.extra_cursors = [caret for caret in self.extra_cursors if id(caret) not in retired]
 
     def _has_marked_ranges(self):
         return any(caret.selection is not None for caret in self.extra_cursors)
@@ -3083,24 +4799,16 @@ class Editor:
             self._start_block_insert(rect, append=operation == "block_append", keep_cursor=True)
             return
 
-        rows = range(rect.first, rect.last + 1)
-        slices = [slice_cells(doc.line(row), rect.left, rect.right, self.tab_width) for row in rows]
+        slices = self._block_slices(rect)
         if not command.motion and operation != "put_keep_register":
-            width = rect.right - rect.left if rect.right is not None else max(item.cells for item in slices)
-            lines = []
-            for row, item in zip(rows, slices, strict=True):
-                if rect.right is None and line_width(doc.line(row), self.tab_width) < rect.left:
-                    lines.append(" " * (width + 1))
-                else:
-                    lines.append(item.selected)
             destination = "" if operation == "put" else command.register
-            self._write_register(Register(doc.line_ending.join(lines), block_width=max(1, width)), destination)
+            self._write_register(self._block_register(rect, slices), destination)
         if operation == "yank" and not command.motion:
             return
 
         doc.begin(origin)
         replacing_with_newline = command.motion == "replace" and command.text == "\n"
-        for row, item in zip(reversed(rows), reversed(slices), strict=True):
+        for row, item in reversed(slices):
             if not item.cells:
                 continue
             text = ""
@@ -3122,6 +4830,23 @@ class Editor:
         else:
             self.cursor = self._at_display_column(rect.first, rect.left)
         doc.commit(self.cursor)
+
+    def _block_slices(self, rect):
+        return [
+            (row, slice_cells(self.document.line(row), rect.left, rect.right, self.tab_width))
+            for row in range(rect.first, rect.last + 1)
+        ]
+
+    def _block_register(self, rect, slices):
+        doc = self.document
+        width = rect.right - rect.left if rect.right is not None else max(item.cells for _, item in slices)
+        lines = []
+        for row, item in slices:
+            if rect.right is None and line_width(doc.line(row), self.tab_width) < rect.left:
+                lines.append(" " * (width + 1))
+            else:
+                lines.append(item.selected)
+        return Register(doc.line_ending.join(lines), block_width=max(1, width))
 
     def _insert_at_cell(self, row, column, text, *, pad):
         doc = self.document
@@ -3240,12 +4965,10 @@ class Editor:
         linewise = self.mode == "visual-line"
         active_row, active_column = doc.coordinates(self.cursor)
         desired_column = self.goal_column
-        if desired_column is None:
+        if desired_column is None or isinstance(desired_column, ScreenGoal):
             desired_column = self._display_column(active_row, active_column)
-        removed = doc.rope.slice(start, end)
         final_line = last_row == doc.line_count - 1
-        if linewise and final_line:
-            removed += doc.line_ending
+        removed = self._visual_range_text(start, end, linewise=linewise, final_line=final_line)
         self._visual_exit(None)
         if edit != "put_keep_register" and (removed or edit == "yank"):
             self._write_register(Register(removed, linewise), "" if edit == "put" else command.register)
@@ -3271,6 +4994,16 @@ class Editor:
                 self.cursor = self._at_display_column(row, desired_column)
             doc.commit(self.cursor)
 
+    def _visual_range_text(self, start, end, *, linewise, final_line):
+        text = self.document.rope.slice(start, end)
+        return text + self.document.line_ending if linewise and final_line else text
+
+    def _visual_range_fragments(self, ranges):
+        doc = self.document
+        for item in ranges:
+            # Leave a whole-line range's final separator at its original location.
+            yield doc.rope.slice(item.start, doc.line_end(item.last) if item.linewise else item.end)
+
     def _edit_marked_ranges(self, command, source=None, *, clipboard=False):
         edit = command.text
         if source is not None and source.block_width:
@@ -3281,8 +5014,7 @@ class Editor:
         ranges = self._visual_ranges(join_lines=removes_lines)
         ending = doc.line_ending
         linewise = all(item.linewise for item in ranges)
-        text = ending.join(doc.rope.slice(item.start, doc.line_end(item.last) if item.linewise else item.end)
-                           for item in ranges)
+        text = ending.join(self._visual_range_fragments(ranges))
         value = Register(text + ending if linewise else text, linewise)
         if clipboard and value.text:
             try:
@@ -3371,6 +5103,138 @@ class Editor:
         if insert:
             self._insert(Command("insert"))
 
+    def _visual_alignment_head(self, item):
+        if item.primary:
+            anchor, head = self.visual_anchor, self.cursor
+        else:
+            anchor, head = self._marked_endpoints(self.document, item.carets[0].selection)
+        return item.start if head < anchor else min(item.end, self.document.line_end(item.last))
+
+    def _align_visual_ranges(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Align independent single-line Visual ranges")
+            return
+        ranges = self._visual_ranges(join_lines=False)
+        if any(item.first != item.last for item in ranges):
+            self._stop_playback("Align independent single-line Visual ranges")
+            return
+
+        doc = self.document
+        align_heads = command.text == "head"
+        tab_width = self.tab_width
+        groups = []
+        previous = {}
+        for row, items in groupby(ranges, key=lambda item: item.first):
+            previous[row] = doc.line_start(row), 0
+            for index, item in enumerate(items):
+                if index == len(groups):
+                    groups.append([])
+                groups[index].append(item)
+
+        padding = {}
+        for group in groups:
+            columns = []
+            tab_residues = set()
+            for item in group:
+                offset, column = previous[item.first]
+                start_column = self._display_text(doc.rope.slice(offset, item.start), column)
+                head = self._visual_alignment_head(item) if align_heads else item.start
+                text = doc.rope.slice(item.start, head)
+                head_column = self._display_text(text, start_column)
+                tab = text.find("\t")
+                tab_phase = None
+                if tab >= 0:
+                    tab_phase = self._display_text(text[:tab], start_column) % tab_width
+                    tab_residues.add(head_column % tab_width)
+                columns.append((item, head, head_column, tab_phase))
+
+            target = max(column for _, _, column, _ in columns)
+            if len(tab_residues) > 1:
+                self._stop_playback("Cannot align selection heads with incompatible tab stops")
+                return
+            if tab_residues:
+                # Padding before a tab can move the head only by whole tab stops.
+                target += (tab_residues.pop() - target) % tab_width
+            for item, head, column, tab_phase in columns:
+                spaces = target - column
+                if spaces and tab_phase is not None:
+                    spaces -= tab_phase
+                padding[item.start] = spaces, head
+                previous[item.first] = head, target
+
+        edits = []
+        positions = []
+        shift = 0
+        for item in ranges:
+            spaces, head = padding[item.start]
+            if spaces:
+                edits.append((item.start, item.start, " " * spaces))
+                shift += spaces
+            cursor = self._inclusive_selection_end(head) if head > item.start else item.start
+            positions.append(cursor + shift)
+        if not edits:
+            return
+
+        origin = self.visual_session.origin
+        self._visual_exit(command)
+        apply_changes(doc, edits, origin)
+        self._finish_marked_ranges(ranges, positions)
+        doc.commit(self.cursor)
+
+    def _rotate_selection_contents(self, command):
+        if self.mode == "visual-block":
+            self._stop_playback("Rotate characterwise or linewise Visual ranges")
+            return
+        ranges = self._visual_ranges(join_lines=False)
+        if len(ranges) < 2:
+            self._stop_playback("Mark at least two independent Visual ranges to rotate")
+            return
+        shift = command.count if command.text == "forward" else -command.count
+        shift %= len(ranges)
+        if not shift:
+            return
+        contents = list(self._visual_range_fragments(ranges))
+        indices = list(range(len(ranges)))
+        self._reorder_visual_contents(ranges, contents, indices[-shift:] + indices[:-shift])
+
+    def _sort_visual_ranges(self, argument):
+        options = set(split(argument))
+        insensitive = {"-i", "--insensitive"}
+        reverse = {"-r", "--reverse"}
+        if options - insensitive - reverse:
+            raise ValueError("Usage: :sort [-i|--insensitive] [-r|--reverse]")
+        ranges = []
+        if self.visual_anchor is not None and self.mode != "visual-block":
+            ranges = self._visual_ranges(join_lines=False)
+        if len(ranges) < 2:
+            raise ValueError("Mark at least two independent Visual ranges to sort")
+        contents = list(self._visual_range_fragments(ranges))
+        keys = [text.lower() for text in contents] if options & insensitive else contents
+        order = sorted(range(len(contents)), key=keys.__getitem__, reverse=bool(options & reverse))
+        self._reorder_visual_contents(ranges, contents, order)
+
+    def _reorder_visual_contents(self, ranges, contents, order):
+        doc = self.document
+        edits = []
+        destinations = [0] * len(ranges)
+        delta = 0
+        for item, previous, source in zip(ranges, contents, order, strict=True):
+            text = contents[source]
+            # Each cursor follows its original text to its new slot.
+            destinations[source] = item.start + delta
+            if text != previous:
+                edits.append((item.start, item.start + len(previous), text))
+                delta += len(text) - len(previous)
+        if not edits:
+            return
+
+        origin = self.visual_session.origin
+        self._visual_exit(None)
+        self.goal_column = None
+        apply_changes(doc, edits, origin)
+        self._finish_marked_ranges(ranges, destinations)
+        doc.commit(self.cursor)
+
     def _visual_paste(self, start, end, linewise, final_line, source, count):
         doc = self.document
         if source.block_width:
@@ -3450,7 +5314,7 @@ class Editor:
         if target is None:
             return
         target_row, target_column = doc.coordinates(target)
-        if motion in {"j", "k", "G", "gg"}:
+        if motion in {"j", "k", "G", "gg"} or (motion in SCREEN_MOTIONS and not self._uses_screen_rows()):
             if motion in {"G", "gg"}:
                 self._record_jump(self._buffer, self.cursor)
             if target_row != row or motion in {"G", "gg"}:
@@ -3458,10 +5322,11 @@ class Editor:
                 if command.name == "yank" and motion in {"G", "gg"} and target_row < row:
                     self.cursor = self._normal_position(target)
             return
-        if motion in {"w", "W"}:
+        if motion in WORD_START_TO_END:
             line = doc.line(row)
-            if command.name == "change" and line[column:] and not line[column].isspace():
-                end_motion = "E" if motion.isupper() else "e"
+            if (command.name == "change" and column < len(line) and not line[column].isspace()
+                    and (motion != "]w" or line[column] != "_")):
+                end_motion = WORD_START_TO_END[motion]
                 target = self._word(end_motion, command.count, include_current=True)
                 end_row, end_column = doc.coordinates(target)
                 target = self._horizontal(end_row, end_column, 1, insert=True)
@@ -3471,14 +5336,21 @@ class Editor:
                     return
                 target = doc.line_end(target_row - 1)
         find = self._find_arguments(command) if motion in FIND_MOTIONS else None
-        if motion == "%":
-            start, last = sorted((self.cursor, target))
-            last_row, last_column = doc.coordinates(last)
-            self._apply_operator(start, self._horizontal(last_row, last_column, 1, insert=True), command)
-            return
-        if motion in {"e", "E"} or (find is not None and find[0].islower()):
-            target = self._horizontal(target_row, target_column, 1, insert=True)
         start, end = sorted((self.cursor, target))
+        inclusive = motion in WORD_END_MOTIONS | {"%"} or (find is not None and find[0].islower())
+        if inclusive and (motion != "[W" or start != end):
+            end_row, end_column = doc.coordinates(end)
+            end = self._horizontal(end_row, end_column, 1, insert=True)
+        if (motion in SCREEN_MOTIONS | PARAGRAPH_MOTIONS
+                and row != target_row and end == doc.line_start(max(row, target_row))):
+            # An exclusive motion to column zero stops at the previous line's end.
+            first, last = sorted((row, target_row))
+            if start <= self._first_nonblank(first):
+                self._operate_lines(first, last - 1, command, first_nonblank=True)
+                if command.name == "yank":
+                    self.cursor = start
+                return
+            end = doc.line_end(last - 1)
         self._apply_operator(start, end, command)
 
     def _apply_operator(self, start, end, command):
@@ -3489,7 +5361,11 @@ class Editor:
             return
         exact_object = command.motion in PAIR_OBJECTS | SYNTAX_OBJECTS
         if start == end:
-            if command.name == "change" and (exact_object or command.motion in {"$", "w", "W", *FIND_MOTIONS}):
+            if command.name == "yank" and command.motion in PARAGRAPH_MOTIONS | {"|"}:
+                self._write_register(Register(""), command.register)
+            if command.name == "change" and (
+                exact_object or command.motion in {"$", "|"} | WORD_START_TO_END.keys() | FIND_MOTIONS | PARAGRAPH_MOTIONS
+            ):
                 if command.motion == "$":
                     self._write_register(Register(""), command.register)
                 self._replace_operator(start, end, command.name)
@@ -3541,16 +5417,22 @@ class Editor:
         self._edit_rows(first, last, command.text, command.count)
 
     def _indent_unit(self):
-        return " " * self.tab_width if self.language else "\t"
+        width = self.indent_style
+        return " " * width if width else "\t"
 
     def _outdent_change(self, offset, indent, count):
         width = line_width(indent, self.tab_width)
-        keep = max(0, width - self.tab_width * count)
+        indent_width = self.indent_style or self.tab_width
+        keep = max(0, width - indent_width * count)
         boundary = insertion_at(indent, keep, self.tab_width, pad=False)
         return offset + boundary.start, offset + len(indent), boundary.before
 
     def _line_comment_token(self):
         return LANGUAGES[self.language].comment if self.language else ""
+
+    def _line_comment_tokens(self):
+        token = self._line_comment_token()
+        return ("///", "//!", token) if self.language == "rust" else ((token,) if token else ())
 
     def _edit_rows(self, first, last, operation, count=1):
         doc = self.document
@@ -3667,6 +5549,17 @@ class Editor:
         left, right = DELIMITERS[command.text[1]] if command.motion == "replace" else ("", "")
         self._enclosure(start, end + 1, left, right, remove=old)
 
+    def _show_clipboard_provider(self):
+        copy = clipboard_command(read=False)
+        paste = clipboard_command(read=True)
+        if copy is None and paste is None:
+            self.status = "No system clipboard provider found"
+            return
+        copy_name = Path(copy[0]).name if copy is not None else "unavailable"
+        paste_name = Path(paste[0]).name if paste is not None else "unavailable"
+        provider = copy_name if copy_name == paste_name else f"{copy_name} (copy), {paste_name} (paste)"
+        self.status = f"Clipboard provider: {provider}"
+
     def _clipboard_yank(self, command):
         if self.visual_anchor is not None and self.mode != "visual-block" and self._has_marked_ranges():
             self._edit_marked_ranges(replace(command, text="yank"), clipboard=True)
@@ -3687,6 +5580,37 @@ class Editor:
         finally:
             self.register = previous
 
+    def _yank_active_to_clipboard(self):
+        if self.visual_anchor is None:
+            raise ValueError("Select a Visual range to copy")
+        if self.mode == "visual-block":
+            rect = self._block_rectangle()
+            text = self._block_register(rect, self._block_slices(rect)).text
+        else:
+            start, end, _, last = self._visual_bounds()
+            text = self._visual_range_text(start, end, linewise=self.mode == "visual-line",
+                                           final_line=last == self.document.line_count - 1)
+        if not text:
+            raise ValueError("The active Visual range is empty")
+        clipboard_text(text)
+        self.status = "Copied active Visual range to clipboard"
+
+    def _yank_join(self, command, argument):
+        if self.visual_anchor is None or self.mode == "visual-block":
+            raise ValueError("Select a characterwise or linewise Visual range to copy")
+        separators = split(argument)
+        if len(separators) > 1:
+            raise ValueError(f"Usage: :{command} [separator]")
+        separator = separators[0] if separators else self.document.line_ending
+        ranges = self._visual_ranges(join_lines=False)
+        text = separator.join(self._visual_range_fragments(ranges))
+        if command == "clipboard-yank-join":
+            clipboard_text(text)
+            self.status = "Copied joined Visual ranges to clipboard"
+        else:
+            self._write_register(Register(text), "")
+            self.status = "Yanked joined Visual ranges"
+
     def _clipboard_put(self, command):
         try:
             text = clipboard_text()
@@ -3705,6 +5629,78 @@ class Editor:
     def _normalize_register_text(self, text):
         return text.replace("\r\n", "\n").replace("\n", self.document.line_ending)
 
+    def _clear_unnamed_register(self):
+        self.register = Register()
+        groups = []
+        views = chain((self,), *(pane.views.values() for pane in self._panes.values()))
+        for view in views:
+            groups.append(view.extra_cursors)
+            if view.previous_cursors is not None:
+                groups.append(view.previous_cursors[1])
+        groups.extend(jump.selection.carets for jump in self._jumps if jump.selection is not None)
+        for caret in chain.from_iterable(groups):
+            caret.register = self.register
+
+    def _clear_register(self, argument):
+        if not argument:
+            self._clear_unnamed_register()
+            self.named_registers.clear()
+            self.macros.clear()
+            self.last_macro = self.search_pattern = ""
+            try:
+                clipboard_text("")
+            except ValueError as error:
+                self.status = f"Editor registers cleared; {error}"
+            else:
+                self.status = "All registers cleared"
+            return
+
+        names = ['"'] if argument == '"' else split(argument)
+        if len(names) != 1 or len(names[0]) != 1:
+            raise ValueError("Usage: :clear-register [register]")
+        name = names[0]
+        if name == '"':
+            self._clear_unnamed_register()
+        elif name == "+":
+            clipboard_text("")
+        elif name == "/":
+            self.search_pattern = ""
+        elif name.isascii() and name.isalpha():
+            key = name.lower()
+            text = self.named_registers.pop(key, None)
+            macro = self.macros.pop(key, None)
+            if text is None and macro is None:
+                raise ValueError(f"Register {name} not found")
+            if key == self.last_macro:
+                self.last_macro = ""
+        else:
+            raise ValueError(f"Invalid register {name}")
+        self.status = f"Register {name} cleared"
+
+    def _set_register(self, argument):
+        parts = argument.split(maxsplit=1)
+        if len(parts) != 2:
+            raise ValueError("Usage: :set-register <register> <text>")
+        token, text = parts
+        name = self._text_register_name(token)
+        self._write_text_register(name, text)
+        self.status = f"Register {name} set"
+
+    @staticmethod
+    def _text_register_name(token):
+        names = ['"'] if token == '"' else split(token)
+        if len(names) != 1 or names[0] not in TEXT_REGISTERS | {"/"}:
+            raise ValueError(f"Invalid register {token}")
+        return names[0]
+
+    def _write_text_register(self, name, text):
+        if name == "+":
+            clipboard_text(text)
+        elif name == "/":
+            self.search_pattern = text
+        else:
+            self._write_register(Register(self._normalize_register_text(text)), name, update_unnamed=name == '"')
+
     def _read_register(self, name):
         if name == "+":
             value = Register(clipboard_text())
@@ -3714,7 +5710,7 @@ class Editor:
             value = self.named_registers.get(name.lower(), Register()) if name.isalpha() else self.register
         return replace(value, text=self._normalize_register_text(value.text)) if value.text is not None else value
 
-    def _write_register(self, value, name):
+    def _write_register(self, value, name, *, update_unnamed=True):
         if name == "_":
             return
         if name.isalpha():
@@ -3732,7 +5728,8 @@ class Editor:
                 else:
                     value = Register(previous.text + value.text)
             self.named_registers[key] = value
-        self.register = value
+        if update_unnamed:
+            self.register = value
 
     def _replace_operator(self, start, end, name):
         doc = self.document
@@ -3774,28 +5771,225 @@ class Editor:
         self.cursor = self._normal_position(self.cursor + len(text) - (0 if ending else len(command.text)))
         doc.commit(self.cursor)
 
+    def _change_case(self, command):
+        transform = {"~": str.swapcase, "u": str.lower, "U": str.upper}[command.text]
+        if self.visual_anchor is not None:
+            self._change_visual_case(transform)
+            return
+        doc = self.document
+        row, column = doc.coordinates(self.cursor)
+        end = self._horizontal(row, column, command.count, insert=True)
+        text = transform(doc.rope.slice(self.cursor, end))
+        doc.begin(self.cursor)
+        doc.replace(self.cursor, end, text)
+        self.cursor = self._normal_position(self.cursor + len(text))
+        doc.commit(self.cursor)
+
+    def _change_visual_case(self, transform):
+        doc = self.document
+        if self.mode == "visual-block":
+            rect = self._block_rectangle()
+            start = self._at_display_column(rect.first, rect.left)
+            ranges = []
+            regions = self._visual_search_regions()
+        else:
+            ranges = self._visual_ranges(join_lines=False)
+            regions = ((item.start, doc.rope.slice(item.start, item.end)) for item in ranges)
+        edits = []
+        positions = []
+        shift = 0
+        for offset, text in regions:
+            replacement = transform(text)
+            edits.append((offset, offset + len(text), replacement))
+            positions.append(offset + shift)
+            shift += len(replacement) - len(text)
+        origin = self.visual_session.origin
+        self._visual_exit(None)
+        self.goal_column = None
+        if edits:
+            apply_changes(doc, edits, origin)
+        if ranges:
+            self._finish_marked_ranges(ranges, positions)
+        else:
+            self.cursor = self._normal_position(start)
+        if edits:
+            doc.commit(self.cursor)
+
+    def _adjust_number(self, command):
+        doc = self.document
+        amount = command.count if command.text == "+" else -command.count
+        if self.visual_anchor is not None:
+            self._adjust_visual_numbers(amount)
+            return
+        row, column = doc.coordinates(self.cursor)
+        edit = integer_edit(doc.line(row), amount, column=column)
+        if edit is None:
+            return
+        start, end, text = edit
+        offset = doc.line_start(row)
+        doc.begin(self.cursor)
+        doc.replace(offset + start, offset + end, text)
+        self.cursor = offset + start + len(text) - 1
+        doc.commit(self.cursor)
+
+    def _adjust_visual_numbers(self, amount):
+        doc = self.document
+        ranges = []
+        positions = []
+        if self.mode == "visual-block":
+            rect = self._block_rectangle()
+            start = self._at_display_column(rect.first, rect.left, allow_eol=True)
+            edits = list(self._integer_edits(self._visual_search_regions(), amount))
+        else:
+            ranges = self._visual_ranges(join_lines=False)
+            edits = []
+            shift = 0
+            for item in ranges:
+                positions.append(item.start + shift)
+                regions = (
+                    (max(item.start, doc.line_start(row)), min(item.end, doc.line_end(row)))
+                    for row in range(item.first, item.last + 1)
+                )
+                changes = list(self._integer_edits(
+                    ((left, doc.rope.slice(left, right)) for left, right in regions if left < right), amount,
+                ))
+                edits.extend(changes)
+                shift += sum(len(text) - (end - left) for left, end, text in changes)
+        if not edits:
+            return
+        origin = self.visual_session.origin
+        self._visual_exit(None)
+        apply_changes(doc, edits, origin)
+        if ranges:
+            self._finish_marked_ranges(ranges, positions)
+        else:
+            self.cursor = self._normal_position(start)
+        doc.commit(self.cursor)
+
+    @staticmethod
+    def _integer_edits(regions, amount):
+        for offset, text in regions:
+            edit = integer_edit(text, amount)
+            if edit is not None:
+                start, end, replacement = edit
+                yield offset + start, offset + end, replacement
+
+    def _reflow(self, argument):
+        value = argument or "80"
+        width = int(value) if value.isascii() and value.isdecimal() else 0
+        if width < 1:
+            raise ValueError("Usage: :reflow [positive width]")
+        if self.mode == "insert":
+            raise ValueError("Finish inserting before reflowing text")
+        doc = self.document
+        if self.visual_anchor is None:
+            row, _ = doc.coordinates(self.cursor)
+            intervals = [(row, row)]
+        else:
+            intervals = []
+            for item in self._ordered_visual_ranges():
+                if intervals and item.first <= intervals[-1][1] + 1:
+                    first, last = intervals[-1]
+                    intervals[-1] = first, max(last, item.last)
+                else:
+                    intervals.append((item.first, item.last))
+
+        tokens = self._line_comment_tokens()
+        changes = [
+            edit
+            for first, last in intervals
+            for edit in reflow_edits(doc, first, last, width=width, tab_width=self.tab_width, comment_tokens=tokens)
+        ]
+        if not changes:
+            self.status = "No text needed reflowing"
+            return
+        origin = self.visual_session.origin if self.visual_session is not None else self.cursor
+        if self.visual_anchor is not None:
+            self._visual_exit(None)
+        doc.begin(origin)
+        self.cursor = self._normal_position(apply_changes(doc, changes, self.cursor))
+        self.goal_column = None
+        doc.commit(self.cursor)
+        self.status = f"Reflowed to {width} columns"
+
     def _join(self, command):
         doc = self.document
         row = doc.coordinates(self.cursor)[0]
         last = min(row + max(command.count, 2) - 1, doc.line_count - 1)
         if last == row:
             return
-        line = doc.line(row)
-        length = len(line)
-        changes = []
-        for target in range(row + 1, last + 1):
-            text = doc.line(target)
-            next_text = text.lstrip(" \t")
-            space = " " if length and not line.endswith((" ", "\t")) and next_text and not next_text.startswith(")") else ""
-            join_at = doc.line_start(row) + length
-            changes.append((doc.line_end(target - 1), doc.line_start(target) + len(text) - len(next_text), space))
-            length += len(space) + len(next_text)
-            line = next_text
+        changes = list(self._join_line_edits(row, last))
+        join_at = changes[-1][0] + sum(len(text) - (end - start) for start, end, text in changes[:-1])
         apply_changes(doc, changes, self.cursor)
         self.cursor = self._normal_position(join_at)
         doc.commit(self.cursor)
 
-    def _paste(self, count, before, source):
+    def _join_line_edits(self, first, last, *, comment_tokens=()):
+        def leader(text):
+            return next((token for token in comment_tokens if text.startswith(token)), "")
+
+        doc = self.document
+        line = doc.line(first)
+        comment = leader(line.lstrip(" \t"))
+        length = len(line)
+        for target in range(first + 1, last + 1):
+            text = doc.line(target)
+            next_text = text.lstrip(" \t")
+            token = leader(next_text)
+            if token:
+                if token == comment:
+                    next_text = next_text[len(token):].lstrip(" \t")
+                comment = token
+            space = " " if length and not line.endswith((" ", "\t")) and next_text and not next_text.startswith(")") else ""
+            yield doc.line_end(target - 1), doc.line_start(target) + len(text) - len(next_text), space
+            length += len(space) + len(next_text)
+            line = next_text
+
+    def _join_visual_ranges(self, command):
+        doc = self.document
+        last_line = doc.line_count - 1
+        if last_line and doc.line_start(last_line) == len(doc.rope):
+            last_line -= 1  # The empty row after a final line break is not a line to join.
+
+        ranges = self._ordered_visual_ranges()
+        intervals = []
+        destinations = []
+        for item in ranges:
+            last = min(max(item.first + 1, item.last), last_line)
+            destinations.append(doc.line_end(last - 1) if item.first < last else item.start)
+            if item.first < last:
+                if intervals and item.first <= intervals[-1][1]:
+                    first, previous_last = intervals[-1]
+                    intervals[-1] = first, max(previous_last, last)
+                else:
+                    intervals.append((item.first, last))
+        if not intervals:
+            return
+
+        tokens = self._line_comment_tokens()
+        changes = [edit for first, last in intervals for edit in self._join_line_edits(first, last, comment_tokens=tokens)]
+        spaces = []
+        if command.text == "spaces":
+            shift = 0
+            for start, end, space in changes:
+                if space:
+                    spaces.append((start + shift, start + shift, start + shift + 1))
+                shift += len(space) - (end - start)
+
+        origin = self.visual_session.origin
+        cursors = [] if spaces else [doc.track(offset, right=False) for offset in destinations]
+        self._visual_exit(command)
+        apply_changes(doc, changes, origin)
+        if spaces:
+            self.visual_session = VisualSession(origin, commands=None)
+            self._set_visual_ranges(spaces)
+        else:
+            self._finish_marked_ranges(ranges, [position.offset for position in cursors])
+            for position in cursors:
+                doc.release(position)
+        doc.commit(self.cursor)
+
+    def _paste(self, count, before, source, *, linewise_row=None):
         doc = self.document
         if not source.text:
             return
@@ -3810,6 +6004,8 @@ class Editor:
             return
         text = source.text * count
         if source.linewise:
+            if linewise_row is not None:
+                row = linewise_row
             if before:
                 start = cursor = doc.line_start(row)
             elif row + 1 < doc.line_count:
@@ -3848,6 +6044,23 @@ class Editor:
             if cursor is None:
                 break
             self.cursor = self._normal_position(cursor)
+
+    def _step_history(self, command):
+        self._travel_history(steps=command.count if command.text == "+" else -command.count)
+
+    def _travel_history(self, *, steps=0, seconds=0):
+        if self.mode != "normal" or self.document.pending is not None:
+            self._stop_playback("Return to Normal mode to navigate edit history")
+            return
+        if not (steps or seconds):
+            return
+        cursor = self.document.travel_history(steps=steps, seconds=seconds)
+        if cursor is None:
+            self._stop_playback("Already at oldest change" if steps < 0 or seconds < 0 else "Already at newest change")
+            return
+        self.cursor = self._normal_position(cursor)
+        self.goal_column = None
+        self.status = ""
 
     def _view_selection(self, top, end, *, view=None, tab_width=None):
         state = self if view is None else view
@@ -3913,9 +6126,17 @@ class Editor:
             return {
                 "key": "Windows",
                 "bindings": [
-                    ("s", "Horizontal split"), ("v", "Vertical split"), ("w", "Next window"),
-                    ("h/j/k/l", "Focus left/down/up/right"), ("c", "Close window"), ("o", "Only this window"),
+                    ("s", "Horizontal split"), ("v", "Vertical split"), ("n", "New scratch split"),
+                    ("f/F", "Open file under cursor below/right"),
+                    ("t", "Transpose split"), ("w", "Next window"),
+                    ("h/j/k/l", "Focus left/down/up/right"), ("H/J/K/L", "Swap left/down/up/right"),
+                    ("c", "Close window"), ("o", "Only this window"),
                 ],
+            }
+        if self.input.prefix == "windows-new":
+            return {
+                "key": "New scratch split",
+                "bindings": [("s", "Horizontal split"), ("v", "Vertical split")],
             }
         if self.input.prefix != "leader":
             return None
@@ -4018,8 +6239,11 @@ class Editor:
         issues = self.services.current_diagnostics() if self.services else []
         changes = (self._view_changes(height, changes_top, self.document.coordinates(self.cursor)[0], issues)
                    if self.changes is not None else None)
+        documentation = self.services.documentation_view() if self.services else None
+        if (popup := self._active_subtree_popup()) is not None:
+            documentation = popup.view()
         return {
-            **self._view_document(self._buffer, top, height, self.language, issues),
+            **self._view_document(self._panes[self._pane_id], top, height, self.language, issues),
             "buffers": [
                 {
                     "number": buffer.number,
@@ -4033,7 +6257,7 @@ class Editor:
             "prompt": self.prompt + self.prompt_text if self.prompt else "",
             "closed": self.closed,
             "completion": self.services.completion_view() if self.services else None,
-            "documentation": self.services.documentation_view() if self.services else None,
+            "documentation": documentation,
             "choices": [choice.title for choice in self.services.choices[:8]] if self.services else [],
             "leader": self._view_leader(),
             "picker": self.picker.view(height) if self.picker is not None else None,
@@ -4049,17 +6273,19 @@ class Editor:
         services = self.workspaces.documents.get(buffer.number)
         issues = services.current_diagnostics() if services else []
         view = pane.views.get(buffer.number)
-        return self._view_document(buffer, top, height, language, issues, view=view or BufferView(buffer.document))
+        return self._view_document(pane, top, height, language, issues, view=view or BufferView(buffer.document))
 
-    def _view_document(self, buffer, top, height, language, issues, *, view=None):
+    def _view_document(self, pane, top, height, language, issues, *, view=None):
+        buffer = pane.buffer
         state = self if view is None else view
         document = buffer.document
         end = min(top + height, document.line_count)
         cursor = self._normal_position(state.cursor, document=document) if view and view.mode == "normal" else state.cursor
         diagnostic_spans, diagnostic_message = self._view_diagnostics(document, cursor, issues, top, end)
-        diff = self._buffer_diff(buffer) if self.git is not None and self.changes is None and self.picker is None else None
+        diff = self._gutter_diff(buffer)
         highlighting = self._buffer_highlighting(buffer, language)
         tab_width = LANGUAGES[language].tab_width if language else 8
+        alignment = pane.alignments.get(buffer.number)
         return {
             "buffer": buffer.number,
             "lines": [document.line(index) for index in range(top, end)],
@@ -4075,6 +6301,11 @@ class Editor:
             "path": display_path(document.path) if document.path is not None else "",
             "tab_width": tab_width,
             "soft_wrap": self.soft_wrap,
+            "viewport_alignment": (
+                {"sequence": alignment.sequence, "placement": alignment.placement,
+                 "cursor": list(document.coordinates(alignment.position.offset))}
+                if alignment is not None else None
+            ),
             "language": language,
             "theme": self.theme,
             "highlights": highlighting.visible(document, top, end) if highlighting else [],
@@ -4082,8 +6313,16 @@ class Editor:
             "diagnostic_spans": diagnostic_spans,
             "diagnostic_message": diagnostic_message,
             "inlay_hints": self._view_inlay_hints(buffer, top, end),
-            "git_marks": diff.marks(top, end, document.line_count) if diff is not None and diff.hunks() else [],
+            "word_jump_labels": self._view_word_jump_labels(top, end) if view is None else [],
+            "git_marks": diff.marks(top, end, document.line_count) if diff is not None else [],
         }
+
+    def _gutter_diff(self, buffer):
+        if self.git is not None and self.changes is None and self.picker is None:
+            diff = self._buffer_diff(buffer)
+            if diff is not None and diff.hunks():
+                return diff
+        return None
 
     def _view_inlay_hints(self, buffer, top, end):
         services = self.workspaces.documents.get(buffer.number) if self.inlay_hints else None

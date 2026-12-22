@@ -7,7 +7,11 @@ import subprocess
 import sys
 import tokenize
 from dataclasses import dataclass
+from itertools import chain, repeat
 from shutil import which
+
+from .block import line_width
+from .document import GRAPHEME
 
 OPEN_BRACKETS = {"(": ")", "[": "]", "{": "}", "<": ">"}
 BRACKETS = OPEN_BRACKETS | {closing: opening for opening, closing in OPEN_BRACKETS.items()}
@@ -27,13 +31,121 @@ PYTHON_BRACKETS = {opening: OPEN_BRACKETS[opening] for opening in "([{"}
 PYTHON_CONTEXT_LINES = 200
 SUBSTITUTE = re.compile(r"(?P<scope>%|'<,'>)?s(?=$|[^a-zA-Z0-9_\s])")
 VISUAL_RANGE = "'<,'>"
+FILE_REFERENCE = re.compile(r"""(?<!\w)(?:"[^"]+"|'[^']+'|`[^`]+`)|(?:\\ |[^\s"'`<>()\[\]{},;])+""")
+INTEGER = re.compile(
+    r"(?P<hex>0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*)"
+    r"|(?P<octal>0[oO][0-7]+(?:_[0-7]+)*)"
+    r"|(?P<binary>0[bB][01]+(?:_[01]+)*)"
+    r"|(?P<decimal>-?(?!0[xXoObB])[0-9]+(?:_[0-9]+)*)"
+)
+INTEGER_FORMATS = {"hex": (16, "x"), "octal": (8, "o"), "binary": (2, "b"), "decimal": (10, "d")}
+REFLOW_WORD = re.compile(r"\S+")
+
+
+def file_reference_at(line, column):
+    return next((match[0] for match in FILE_REFERENCE.finditer(line) if match.start() <= column < match.end()), None)
+
+
+def integer_edit(text, amount, *, column=0):
+    """Return an edit for the first integer under or after the given column."""
+    graphemes = iter(GRAPHEME.finditer(text))
+    grapheme = None
+    for match in INTEGER.finditer(text):
+        start, end = match.span()
+        if end <= column:
+            continue
+        while grapheme is None or grapheme.end() <= start:
+            grapheme = next(graphemes)
+        if grapheme.start() != start:
+            continue
+        while grapheme.end() < end:
+            grapheme = next(graphemes)
+        if grapheme.end() == end:
+            break
+    else:
+        return None
+    original = match[0]
+    base, style = INTEGER_FORMATS[match.lastgroup]
+    prefix = original[:2] if base != 10 else ""
+    digits = original[len(prefix):].removeprefix("-")
+    groups = digits.split("_")
+    plain = "".join(groups)
+    sign = -1 if original.startswith("-") else 1
+    try:
+        value = sign * int(plain, base) + amount
+        if base != 10:
+            value = max(0, value)
+            if plain.isupper() or (prefix == "0X" and not plain.islower()):
+                style = style.upper()
+        padded = base != 10 or plain.startswith("0") and len(plain) > 1
+        result = format(abs(value), style).zfill(len(plain) if padded else 0)
+    except ValueError:
+        # Python can limit conversions of very long decimal strings.
+        return None
+    if len(groups) > 1:
+        result = _group_digits(result, groups)
+    replacement = prefix + ("-" if value < 0 else "") + result
+    return (start, end, replacement) if replacement != original else None
+
+
+def _group_digits(digits, original):
+    groups = []
+    end = len(digits)
+    # Preserve separator distances from the right; extend the leftmost grouping on growth.
+    widths = map(len, reversed(original[1:]))
+    if end > sum(map(len, original)):
+        widths = chain(widths, repeat(len(original[1])))
+    for width in widths:
+        if end <= width:
+            break
+        groups.append(digits[end - width:end])
+        end -= width
+    groups.append(digits[:end])
+    return "_".join(reversed(groups))
 
 
 def leading_indent(line):
     return line[:len(line) - len(line.lstrip(" \t"))]
 
 
-def python_indent(lines, width):
+def reflow_edits(document, first, last, *, width, tab_width, comment_tokens=()):
+    """Yield edits to the gaps between words, leaving paragraph boundaries intact."""
+    previous_end = None
+    previous_token = ""
+    for row in range(first, last + 1):
+        line = document.line(row)
+        content = line.lstrip()
+        indent = line[:len(line) - len(content)]
+        token = next((token for token in comment_tokens if content.startswith(token)), "")
+        if not content[len(token):].strip():
+            previous_end = None
+            continue
+        # Keep code and different kinds of line comments in separate paragraphs.
+        if token != previous_token:
+            previous_end = None
+        previous_token = token
+        if previous_end is None:
+            prefix = indent + (token + " " if token else "")
+            prefix_width = line_width(prefix, tab_width)
+            break_text = document.line_ending + prefix
+        offset = document.line_start(row)
+        for word in REFLOW_WORD.finditer(line, len(indent) + len(token)):
+            start = offset + word.start()
+            word_width = line_width(word[0], tab_width)
+            if previous_end is None:
+                column = line_width(line[:word.start()], tab_width) + word_width
+            else:
+                column += 1 + word_width
+                gap = " "
+                if column > width:
+                    gap = break_text
+                    column = prefix_width + word_width
+                if document.rope.slice(previous_end, start) != gap:
+                    yield previous_end, start, gap
+            previous_end = offset + word.end()
+
+
+def python_indent(lines, unit):
     """Find the indentation for a newline and for the innermost pending closer."""
     indents = [leading_indent(line) for line in lines]
     current = indents[-1]
@@ -65,15 +177,15 @@ def python_indent(lines, width):
         index = openers[-1]
         row = statement[index].start[0]
         base = indents[row - 1]
-        continuation = width
+        continuation = unit
         if index + 1 < len(statement) and statement[index + 1].start[0] == row:
             # Align to an argument already present on the opening line.
-            continuation = statement[index + 1].start[1]
-        return base + " " * continuation, (PYTHON_BRACKETS[statement[index].string], base)
+            continuation = " " * statement[index + 1].start[1]
+        return base + continuation, (PYTHON_BRACKETS[statement[index].string], base)
     base = indents[statement[0].start[0] - 1]
     first = statement[1].string if len(statement) > 1 and statement[0].string == "async" else statement[0].string
     if first in SUITE_KEYWORDS and statement[-1].string == ":":
-        return base + " " * width, None
+        return base + unit, None
     return base, None
 
 
@@ -122,6 +234,36 @@ def parse_substitute(command):
 
     replacement = re.sub(r"\\.|&", expand_token, replacement)
     return Substitute(match["scope"] or "", pattern, replacement, flags)
+
+
+HISTORY_TIME_UNITS = {
+    **dict.fromkeys(("s", "sec", "second", "seconds"), 1),
+    **dict.fromkeys(("m", "min", "minute", "minutes"), 60),
+    **dict.fromkeys(("h", "hr", "hour", "hours"), 3600),
+    **dict.fromkeys(("d", "day", "days"), 86400),
+}
+
+
+def parse_history_distance(argument):
+    if not argument:
+        return 1, 0
+    if argument.isascii() and argument.isdecimal():
+        return int(argument), 0
+
+    part = r"([0-9]+)\s*([a-z]+)\s*"
+    if not re.fullmatch(f"(?:{part})+", argument):
+        raise ValueError("Expected a change count or a duration such as 10s or 2m")
+    seconds = 0
+    seen = set()
+    for count, unit in re.findall(part, argument):
+        multiplier = HISTORY_TIME_UNITS.get(unit)
+        if multiplier is None:
+            raise ValueError(f"Unknown history time unit: {unit}")
+        if multiplier in seen:
+            raise ValueError(f"Repeated history time unit: {unit}")
+        seen.add(multiplier)
+        seconds += int(count) * multiplier
+    return 0, seconds
 
 
 def line_brackets(line, comment):
@@ -197,17 +339,23 @@ def delimiter_bounds(document, offset, pair, comment, count=1, *, next_pair=True
     return None
 
 
+def clipboard_command(*, read):
+    """Select the command for one direction of clipboard access."""
+    if sys.platform == "darwin":
+        return ["pbpaste" if read else "pbcopy"]
+    if os.environ.get("WAYLAND_DISPLAY") and (tool := which("wl-paste" if read else "wl-copy")):
+        return [tool, "--no-newline"] if read else [tool]
+    if os.environ.get("DISPLAY") and (tool := which("xclip")):
+        return [tool, "-selection", "clipboard", "-out" if read else "-in"]
+    if os.environ.get("DISPLAY") and (tool := which("xsel")):
+        return [tool, "--clipboard", "--output" if read else "--input"]
+    return None
+
+
 def clipboard_text(text=None):
     """Read or write the system clipboard without replacing the editor register."""
-    if sys.platform == "darwin":
-        command = ["pbpaste"] if text is None else ["pbcopy"]
-    elif os.environ.get("WAYLAND_DISPLAY") and (tool := which("wl-paste" if text is None else "wl-copy")):
-        command = [tool, "--no-newline"] if text is None else [tool]
-    elif os.environ.get("DISPLAY") and (tool := which("xclip")):
-        command = [tool, "-selection", "clipboard", "-out" if text is None else "-in"]
-    elif os.environ.get("DISPLAY") and (tool := which("xsel")):
-        command = [tool, "--clipboard", "--output" if text is None else "--input"]
-    else:
+    command = clipboard_command(read=text is None)
+    if command is None:
         raise ValueError("No system clipboard provider found")
     try:
         result = subprocess.run(command, input=None if text is None else text.encode(),

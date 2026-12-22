@@ -48,6 +48,17 @@ LANGUAGES = {
         (".json",), 2, "", ("vscode-json-language-server",),
         '(string) @string (number) @number [(true) (false) (null)] @keyword',
     ),
+    "xml": LanguageDefaults(
+        (".xml", ".svg", ".xsd", ".xsl", ".xslt", ".rss", ".atom"), 2, "", (),
+        '(Comment) @comment (AttValue) @string '
+        '(STag (Name) @keyword) (ETag (Name) @keyword) (EmptyElemTag (Name) @keyword)',
+        block_comment=("<!--", "-->"),
+    ),
+    "html": LanguageDefaults(
+        (".html", ".htm", ".xhtml", ".xht", ".shtml"), 2, "", (),
+        '(comment) @comment (tag_name) @keyword (quoted_attribute_value) @string',
+        block_comment=("<!--", "-->"),
+    ),
 }
 
 
@@ -91,7 +102,7 @@ class SyntaxTree:
     def __init__(self, name):
         self.name = name
         grammar = import_module("tree_sitter_" + name)
-        self.language = Language(grammar.language())
+        self.language = Language(grammar.language_xml() if name == "xml" else grammar.language())
         self.parser = Parser(self.language)
         self.revision = None
         self.tree = None

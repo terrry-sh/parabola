@@ -38,10 +38,14 @@ PICKER_TITLES = {
     "jumplist": "Jump list", "command-palette": "Command palette",
     "file-explorer": "File explorer", "file-explorer-here": "File explorer here",
 }
-LEADER_COMMANDS = {**PICKER_COMMANDS, "hover": "k", "changes": "g", "last-picker": "'", "windows": "w"}
+LEADER_COMMANDS = {
+    **PICKER_COMMANDS, "hover": "k", "select-references": "h", "changes": "g", "last-picker": "'", "windows": "w",
+    "yank-active-to-clipboard": "Y",
+}
 LEADER_TITLES = {
     **PICKER_TITLES, "hover": "Hover documentation", "changes": "Changes", "last-picker": "Last picker",
-    "windows": "Windows",
+    "windows": "Windows", "select-references": "Select symbol references",
+    "yank-active-to-clipboard": "Copy the active Visual range",
 }
 MATCH_LIMIT = 2_000
 
