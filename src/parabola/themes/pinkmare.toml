@@ -1,0 +1,58 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/Matsuuu/pinkmare/blob/main/autoload/pinkmare.vim
+inherits = "dark"
+
+"comment" = { fg = "comment_color", modifiers = ["italic"] }
+"keyword" = "keyword_color"
+"string" = "string_color"
+"constant" = "constant_color"
+"constant.numeric" = "number_color"
+"constant.character.escape" = "escape_color"
+"function" = "function_color"
+"function.builtin" = "builtin_color"
+"type" = "type_color"
+"variable.parameter" = "parameter_color"
+"variable.other.member" = "member_color"
+"operator" = "operator_color"
+"punctuation" = "punctuation_color"
+"punctuation.special" = "escape_color"
+"decorator" = "keyword_color"
+"annotation" = "type_color"
+"namespace" = "text"
+"markup.heading" = { fg = "accent", modifiers = ["bold"] }
+"markup.link" = { fg = "accent", modifiers = ["underlined"] }
+
+"diagnostic" = { fg = "error_color", modifiers = ["underlined"] }
+"diff.insert" = "added_color"
+"diff.delete" = "removed_color"
+"diff.replace" = "changed_color"
+"diff.fold" = "muted"
+"ui.linenr" = "muted"
+"ui.linenr.selected" = { fg = "accent", modifiers = ["bold"] }
+"ui.statusline.insert" = { fg = "background", bg = "added_color" }
+"ui.statusline.select" = { fg = "background", bg = "keyword_color" }
+
+[palette]
+background = "#202330"
+text = "#fae8b6"
+muted = "#6d7a72"
+panel = "#242021"
+selection = "#472541"
+accent = "#ff38a2"
+comment_color = "#6d7a72"
+keyword_color = "#ff38a2"
+string_color = "#fff0f5"
+number_color = "#fff0f5"
+function_color = "#d9bcef"
+constant_color = "#ffc85b"
+type_color = "#ffc85b"
+builtin_color = "#d9bcef"
+parameter_color = "#eba4ac"
+member_color = "#eba4ac"
+escape_color = "#ffc85b"
+operator_color = "#ff38a2"
+punctuation_color = "#ffb347"
+error_color = "#ff38a2"
+added_color = "#9cd162"
+changed_color = "#ffb347"
+removed_color = "#ff38a2"

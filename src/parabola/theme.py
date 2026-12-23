@@ -5,7 +5,8 @@ import tomllib
 from pathlib import Path
 
 BUILTINS = Path(__file__).with_name("themes")
-BUILTIN_NAMES = {"default", "dark", "light"}
+BUILTIN_NAMES = {path.stem for path in BUILTINS.glob("*.toml")}
+RESERVED_NAMES = {"default", "dark", "light"}
 THEME_NAME = re.compile(r"[A-Za-z0-9_-]+")
 HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
 ANSI_COLORS = (
@@ -83,7 +84,15 @@ def load_theme(name, directory=None):
     while True:
         if current in chain:
             raise ValueError(f"Theme inheritance cycle: {' -> '.join((*chain, current))}")
-        root = BUILTINS if current in BUILTIN_NAMES else directory
+        root = directory
+        if current in BUILTIN_NAMES and (
+            current in RESERVED_NAMES
+            or directory is None
+            or not (directory / f"{current}.toml").is_file()
+        ):
+            root = BUILTINS
+            # Resolve the rest of a bundled theme's inheritance within the bundle.
+            directory = None
         if root is None:
             raise ValueError(f"Unknown theme: {current}")
         path = root / f"{current}.toml"

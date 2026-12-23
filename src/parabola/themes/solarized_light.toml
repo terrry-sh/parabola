@@ -1,0 +1,14 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/helix-editor/helix/blob/master/runtime/themes/solarized_light.toml
+inherits = "solarized_dark"
+
+[palette]
+background = "#fdf6e3"
+text = "#586e75"
+muted = "#657b83"
+panel = "#eee8d5"
+selection = "#c5c8bd"
+comment_color = "#93a1a1"
+parameter_color = "#586e75"
+member_color = "#586e75"
+punctuation_color = "#586e75"

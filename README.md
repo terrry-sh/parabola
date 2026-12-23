@@ -355,9 +355,23 @@ Set `theme` at the top level of `config.toml`, before any TOML table:
 theme = "dark"
 ```
 
-Parabola ships `default` (the terminal's normal colors with ANSI syntax highlighting), `dark`, and `light`. Use `:theme <name>` or `:colorscheme <name>` to switch for the current session, and `:theme` to show the active theme.
+Use `:theme <name>` or `:colorscheme <name>` to switch for the current session, and `:theme` to show the active theme. For example, `:theme pinkmare` switches to Pinkmare.
 
-Put custom themes in the `themes/` directory next to `config.toml`. With `--config`, use the `themes/` directory next to that file. For example, save this as `themes/twilight.toml` and run `:theme twilight`:
+Parabola ships these themes:
+
+| Family | Theme names |
+| --- | --- |
+| Parabola | `default` (terminal colors with ANSI syntax highlighting), `dark`, `light` |
+| Catppuccin | `catppuccin_mocha`, `catppuccin_macchiato`, `catppuccin_frappe`, `catppuccin_latte` |
+| Gruvbox | `gruvbox`, `gruvbox_light` |
+| Rosé Pine | `rose_pine`, `rose_pine_dawn` |
+| Solarized | `solarized_dark`, `solarized_light` |
+| GitHub | `github_dark`, `github_light` |
+| Other dark themes | `nord`, `dracula`, `tokyonight`, `kanagawa`, `onedark`, `monokai`, `night_owl`, `dark_plus`, `pinkmare` |
+
+The community themes use palettes from [Helix's bundled themes](https://github.com/helix-editor/helix/tree/master/runtime/themes) and [Matsuuu's Pinkmare](https://github.com/Matsuuu/pinkmare), adapted to Parabola's syntax and interface scopes. Each theme file links to its palette source.
+
+Put custom themes in the `themes/` directory next to `config.toml`. Custom themes take precedence over bundled themes with the same name, except for the reserved names `default`, `dark`, and `light`. Bundled themes inherit their bundled parents. With `--config`, use the `themes/` directory next to that file. For example, save this as `themes/twilight.toml` and run `:theme twilight`:
 
 ```toml
 inherits = "dark"

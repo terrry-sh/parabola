@@ -1,0 +1,28 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/helix-editor/helix/blob/master/runtime/themes/github_light.toml
+inherits = "github_dark"
+
+[palette]
+background = "#ffffff"
+text = "#24292f"
+muted = "#57606a"
+panel = "#f6f8fa"
+selection = "#ddf4ff"
+accent = "#0969da"
+comment_color = "#57606a"
+keyword_color = "#cf222e"
+string_color = "#0a3069"
+number_color = "#0550ae"
+function_color = "#8250df"
+constant_color = "#0550ae"
+type_color = "#953800"
+builtin_color = "#8250df"
+parameter_color = "#953800"
+member_color = "#0a3069"
+escape_color = "#0550ae"
+operator_color = "#0a3069"
+punctuation_color = "#24292f"
+error_color = "#cf222e"
+added_color = "#1a7f37"
+changed_color = "#9a6700"
+removed_color = "#cf222e"

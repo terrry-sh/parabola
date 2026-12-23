@@ -1,0 +1,28 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/helix-editor/helix/blob/master/runtime/themes/rose_pine_dawn.toml
+inherits = "rose_pine"
+
+[palette]
+background = "#faf4ed"
+text = "#575279"
+muted = "#797593"
+panel = "#fffaf3"
+selection = "#dfdad9"
+accent = "#907aa9"
+comment_color = "#9893a5"
+keyword_color = "#286983"
+string_color = "#ea9d34"
+number_color = "#ea9d34"
+function_color = "#d7827e"
+constant_color = "#56949f"
+type_color = "#56949f"
+builtin_color = "#b4637a"
+parameter_color = "#907aa9"
+member_color = "#56949f"
+escape_color = "#286983"
+operator_color = "#797593"
+punctuation_color = "#797593"
+error_color = "#b4637a"
+added_color = "#56949f"
+changed_color = "#ea9d34"
+removed_color = "#b4637a"

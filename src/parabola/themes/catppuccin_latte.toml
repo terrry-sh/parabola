@@ -1,0 +1,28 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/helix-editor/helix/blob/master/runtime/themes/catppuccin_latte.toml
+inherits = "catppuccin_mocha"
+
+[palette]
+background = "#eff1f5"
+text = "#4c4f69"
+muted = "#7c7f93"
+panel = "#ccd0da"
+selection = "#bcc0cc"
+accent = "#7287fd"
+comment_color = "#7c7f93"
+keyword_color = "#8839ef"
+string_color = "#40a02b"
+number_color = "#fe640b"
+function_color = "#1e66f5"
+constant_color = "#fe640b"
+type_color = "#df8e1d"
+builtin_color = "#1e66f5"
+parameter_color = "#e64553"
+member_color = "#1e66f5"
+escape_color = "#ea76cb"
+operator_color = "#04a5e5"
+punctuation_color = "#7c7f93"
+error_color = "#d20f39"
+added_color = "#40a02b"
+changed_color = "#1e66f5"
+removed_color = "#d20f39"

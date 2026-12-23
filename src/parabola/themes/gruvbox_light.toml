@@ -1,0 +1,28 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/helix-editor/helix/blob/master/runtime/themes/gruvbox_light.toml
+inherits = "gruvbox"
+
+[palette]
+background = "#fbf1c7"
+text = "#3c3836"
+muted = "#7c6f64"
+panel = "#ebdbb2"
+selection = "#bdae93"
+accent = "#427b58"
+comment_color = "#7c6f64"
+keyword_color = "#9d0006"
+string_color = "#79740e"
+number_color = "#8f3f71"
+function_color = "#79740e"
+constant_color = "#8f3f71"
+type_color = "#b57614"
+builtin_color = "#b57614"
+parameter_color = "#076678"
+member_color = "#076678"
+escape_color = "#af3a03"
+operator_color = "#8f3f71"
+punctuation_color = "#af3a03"
+error_color = "#9d0006"
+added_color = "#79740e"
+changed_color = "#b57614"
+removed_color = "#9d0006"

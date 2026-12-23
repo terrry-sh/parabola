@@ -1,0 +1,58 @@
+# Parabola color and scope adaptation. Palette reference:
+# https://github.com/helix-editor/helix/blob/master/runtime/themes/nord.toml
+inherits = "dark"
+
+"comment" = { fg = "comment_color", modifiers = ["italic"] }
+"keyword" = "keyword_color"
+"string" = "string_color"
+"constant" = "constant_color"
+"constant.numeric" = "number_color"
+"constant.character.escape" = "escape_color"
+"function" = "function_color"
+"function.builtin" = "builtin_color"
+"type" = "type_color"
+"variable.parameter" = "parameter_color"
+"variable.other.member" = "member_color"
+"operator" = "operator_color"
+"punctuation" = "punctuation_color"
+"punctuation.special" = "escape_color"
+"decorator" = "keyword_color"
+"annotation" = "type_color"
+"namespace" = "text"
+"markup.heading" = { fg = "accent", modifiers = ["bold"] }
+"markup.link" = { fg = "accent", modifiers = ["underlined"] }
+
+"diagnostic" = { fg = "error_color", modifiers = ["underlined"] }
+"diff.insert" = "added_color"
+"diff.delete" = "removed_color"
+"diff.replace" = "changed_color"
+"diff.fold" = "muted"
+"ui.linenr" = "muted"
+"ui.linenr.selected" = { fg = "accent", modifiers = ["bold"] }
+"ui.statusline.insert" = { fg = "background", bg = "added_color" }
+"ui.statusline.select" = { fg = "background", bg = "keyword_color" }
+
+[palette]
+background = "#2e3440"
+text = "#d8dee9"
+muted = "#616e88"
+panel = "#3b4252"
+selection = "#4c566a"
+accent = "#88c0d0"
+comment_color = "#616e88"
+keyword_color = "#81a1c1"
+string_color = "#a3be8c"
+number_color = "#b48ead"
+function_color = "#88c0d0"
+constant_color = "#d8dee9"
+type_color = "#8fbcbb"
+builtin_color = "#8fbcbb"
+parameter_color = "#88c0d0"
+member_color = "#d8dee9"
+escape_color = "#ebcb8b"
+operator_color = "#81a1c1"
+punctuation_color = "#eceff4"
+error_color = "#bf616a"
+added_color = "#a3be8c"
+changed_color = "#ebcb8b"
+removed_color = "#bf616a"
