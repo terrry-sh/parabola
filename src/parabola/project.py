@@ -14,6 +14,8 @@ import regex
 from pathspec import GitIgnoreSpec
 
 from .document import character_column, disk_state
+from .documentation import code_page
+from .theme import available_theme_names, load_theme
 
 if TYPE_CHECKING:
     from .lsp import Diagnostic
@@ -37,6 +39,7 @@ PICKER_TITLES = {
     "workspace-diagnostics": "Workspace diagnostics",
     "jumplist": "Jump list", "command-palette": "Command palette",
     "file-explorer": "File explorer", "file-explorer-here": "File explorer here",
+    "themes": "Themes",
 }
 LEADER_COMMANDS = {
     **PICKER_COMMANDS, "hover": "k", "select-references": "h", "changes": "g", "last-picker": "'", "windows": "w",
@@ -48,6 +51,11 @@ LEADER_TITLES = {
     "yank-active-to-clipboard": "Copy the active Visual range",
 }
 MATCH_LIMIT = 2_000
+THEME_SAMPLE = """# A little color goes a long way.
+def greet(name: str, count: int = 3):
+    for number in range(count):
+        print(f"Hello, {name}!", number)
+"""
 
 
 def git_root(directory):
@@ -262,6 +270,9 @@ class Picker:
         self.diagnostic = diagnostic
         self.workspace = None
         self.tree = None
+        if kind == "themes":
+            self.theme_sample = code_page(THEME_SAMPLE.rstrip(), "python")
+            self.theme_previews = {}
         if kind in EXPLORER_PICKERS:
             root = editor.root
             if kind == "file-explorer-here" and editor.document.path is not None:
@@ -297,6 +308,12 @@ class Picker:
             self.filter()
         elif self.kind in {"command-palette", "jumplist"}:
             self.items = self.editor._command_items() if self.kind == "command-palette" else self.editor._jump_items()
+            self.filter()
+        elif self.kind == "themes":
+            self.theme_previews.clear()
+            self.items = [Result(name) for name in available_theme_names(self.editor.config.theme_directory)]
+            if self.restore_title is None and not self.query:
+                self.restore_title = self.editor.theme["name"]
             self.filter()
         elif self.tree is not None:
             self._refresh_tree()
@@ -418,6 +435,10 @@ class Picker:
         elif key in {"<Esc>", "<CR>"} or (key == "<C-f>" and self.kind == "diagnostics"):
             if key != "<Esc>" and (not self.results or (self.kind == "rename" and self.confirm is None)):
                 return
+            if key == "<CR>" and self.kind == "themes":
+                theme, _ = self._selected_theme()
+                if theme is None:
+                    return
             if self.kind not in {"rename", "code-actions"}:
                 title = self.results[self.selected].title if self.results else None
                 root = self.tree.root if self.tree is not None else None
@@ -430,7 +451,9 @@ class Picker:
                 self.editor.picker = Picker("code-actions", self.editor, diagnostic=self.results[self.selected].diagnostic)
             elif key == "<CR>":
                 item = self.results[self.selected]
-                if self.confirm is not None:
+                if self.kind == "themes":
+                    self.editor._apply_theme(theme)
+                elif self.confirm is not None:
                     self.confirm()
                 elif item.apply is not None:
                     item.apply()
@@ -528,8 +551,21 @@ class Picker:
             self.labels[result] = label
         return self.labels[result]
 
+    def _selected_theme(self):
+        if not self.results:
+            return None, ""
+        name = self.results[self.selected].title
+        if name not in self.theme_previews:
+            try:
+                self.theme_previews[name] = (load_theme(name, self.editor.config.theme_directory), "")
+            except (OSError, ValueError) as error:
+                self.theme_previews[name] = (None, str(error))
+        return self.theme_previews[name]
+
     def view(self, height):
         count = max(1, height // 2)
+        if self.kind == "themes":
+            count = min(count, max(1, height - len(self.theme_sample.lines) - 3))
         start = max(0, self.selected - count + 1)
         if self.results and self.preview is None:
             self.preview = self.read_preview(self.results[self.selected])
@@ -538,6 +574,19 @@ class Picker:
                    and not self.cancelled.is_set() and self.editor._picker_future is not None)
         visible = self.results[start:start + count]
         labels = [self.reference_label(item) if self.kind == "references" else item.title for item in visible]
+        hint = self.error or ("Searching…" if pending else self.hint())
+        extra = {}
+        if self.kind == "themes":
+            labels = [f"{label} (active)" if label == self.editor.theme["name"] else label for label in labels]
+            theme, error = self._selected_theme()
+            extra["preview_theme"] = theme
+            if theme is not None:
+                preview = self.theme_sample.lines
+                extra["preview_spans"] = self.theme_sample.spans
+            elif error:
+                preview = error.split(": ", 1)
+                hint = "Cannot load theme  ↑/↓ select  Esc cancel"
+            preview_row = None
         if self.kind == "files" and self.editor.git is not None:
             for index, item in enumerate(visible):
                 badge = self.editor.git.entry(self.editor.git.name(item.path)).badge
@@ -550,7 +599,8 @@ class Picker:
             "selected": self.selected - start,
             "preview": list(preview[self.preview_offset:]),
             "preview_row": preview_row,
-            "hint": self.error or ("Searching…" if pending else self.hint()),
+            "hint": hint,
+            **extra,
         }
 
     def hint(self):
@@ -570,6 +620,8 @@ class Picker:
             return f"{count} actions  ↑/↓ select  Ctrl-U/D scroll  Enter apply  Esc cancel"
         if self.kind == "command-palette":
             return f"{count} commands  ↑/↓ select  Enter run  Esc cancel"
+        if self.kind == "themes":
+            return f"{count} themes  ↑/↓ preview  Enter apply  Esc cancel"
         if self.tree is not None:
             return "↑/↓ select  ←/→ collapse/expand  Enter open  Ctrl-D dotfiles  Esc close"
         if self.workspace is not None and (note := self.workspace.hint()):

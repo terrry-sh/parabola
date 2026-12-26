@@ -47,6 +47,14 @@ def theme_name(value):
     return value
 
 
+def available_theme_names(directory=None):
+    names = BUILTIN_NAMES.copy()
+    if directory is not None:
+        names.update(path.stem for path in directory.glob("*.toml")
+                     if path.is_file() and THEME_NAME.fullmatch(path.stem))
+    return sorted(names, key=lambda name: (name.casefold(), name))
+
+
 def _color(value, context):
     if not isinstance(value, str) or not (
         value == "default" or value in ANSI_COLORS or HEX_COLOR.fullmatch(value)

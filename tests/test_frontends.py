@@ -704,6 +704,23 @@ def test_default_tui_opens_edits_saves_and_quits(tmp_path):
             return b"\x1b[32m" in output[theme_switch:] and b"Theme: cool" in output[theme_switch:]
 
         eventually(theme_drawn)
+        output.clear()
+        os.write(master, b":themes\rwarm")
+
+        def theme_previewed():
+            read_output()
+            return (b"Themes:" in output and b"little color" in output
+                    and b"\x1b[38;5;196m" in output)
+
+        eventually(theme_previewed)
+        output.clear()
+        os.write(master, b"\x1b")
+
+        def theme_restored():
+            read_output()
+            return b"hello world" in output and b"\x1b[32m" in output
+
+        eventually(theme_restored)
         os.write(master, b" ")
 
         def leader_drawn():
@@ -894,6 +911,17 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch, gutter):
                 client.feed(key)
             client.feed("<CR>")
             assert client.view(0, 1)["theme"]["styles"]["ui.background"]["bg"] == "#202530"
+            for key in [":", *"themes", "<CR>", *"pinkmare"]:
+                client.feed(key)
+            state = client.view(0, 24)
+            assert state["theme"]["name"] == "dark"
+            assert state["picker"]["preview_theme"]["name"] == "pinkmare"
+            assert state["picker"]["preview_spans"]
+            client.feed("<Esc>")
+            assert client.view(0, 24)["theme"]["name"] == "dark"
+            for key in [":", *"last-picker", "<CR>", "<CR>"]:
+                client.feed(key)
+            assert client.view(0, 1)["theme"]["name"] == "pinkmare"
             for key in ["v", "5", "l"]:
                 client.feed(key)
             assert client.view(0, 1)["selection"] == {
@@ -1009,7 +1037,7 @@ def test_headless_attach_edit_and_reconnect(tmp_path, monkeypatch, gutter):
         try:
             state = client.view(0, 1)
             assert state["dirty"]
-            assert state["theme"]["name"] == "dark"
+            assert state["theme"]["name"] == "pinkmare"
             for key in [":", "w", "q", "<CR>"]:
                 client.feed(key)
             assert not client.closed

@@ -76,4 +76,39 @@ Use Parabola's own methods and events over MessagePack-RPC on a local Unix-domai
 
 **Done when:** From one Python file, you can find an error in an unopened workspace file, preview it, jump there, and return with the jump list.
 
+## 8. Close ten Helix gaps for Python and Rust
+
+Ship in the order below. Use Helix's [language configuration](https://docs.helix-editor.com/master/languages.html), [commands](https://docs.helix-editor.com/master/commands.html), and [completion UI](https://github.com/helix-editor/helix/blob/master/helix-term/src/ui/completion.rs) as behavior references. Keep Parabola's existing keys and opt-in save actions.
+
+### First: make large projects and everyday edits work
+
+1. **Share rust-analyzer across a Cargo workspace.** Resolve member crates to their owning workspace instead of starting at each nearest `Cargo.toml`. Keep standalone and excluded crates independent. Support explicit root boundaries for nested projects, preserving Python's nearest `pyproject.toml` default.
+   **Done when:** Two member crates share one server and cross-crate navigation works. An excluded crate and two independent Python packages each get their own roots.
+2. **Resolve completion details and auto-imports on demand.** Request `completionItem/resolve` from the originating server when supported. Show documentation for the highlighted item and include deferred import edits even on immediate acceptance.
+   **Done when:** Selecting a Rust type or Python name supplied with a deferred import inserts both edits exactly once. One undo removes both, and late replies cannot change a newer selection.
+3. **Restart or stop language servers in place.** Add `:lsp-restart` and `:lsp-stop`, defaulting to the current file's servers with an optional server name. Show stopped and failed states in `:servers`.
+   **Done when:** Restarting ty leaves Ruff running, resends unsaved text from visible and hidden buffers, and clears obsolete diagnostics. A stopped server stays stopped until restarted.
+4. **Format on save across languages.** Generalize `format-on-save` to Rust and other languages. Let a user-configured stdin/stdout formatter override LSP formatting for whole files, with the buffer path available as an argument. Keep Ruff's safe fixes before formatting.
+   **Done when:** A Rust file formats through rust-analyzer or a configured `rustfmt` invocation. Python runs each enabled step once. A formatter failure leaves the buffer and disk intact and reports the error.
+
+### Next: configure providers and finish refactors
+
+5. **Pass settings to language servers.** Support nested user settings at initialization and answer `workspace/configuration` by requested section. Merge overrides with built-in defaults, including ty's workspace diagnostics.
+   **Done when:** A user can enable Clippy checks in rust-analyzer and configure Ruff line length. Verify the values received by each server and that ty still reports unopened-file errors.
+6. **Choose providers per feature.** Add Helix-style `only-features` and `except-features` to server entries alongside existing name-only lists. Apply filters before requesting or merging results, including pushed diagnostics.
+   **Done when:** An alternate Python server can provide completion while ty handles navigation and Ruff handles formatting and fixes. Excluded providers contribute no duplicate results.
+7. **Preview and apply deferred, multi-file code actions.** Resolve actions that arrive without edits via `codeAction/resolve`. Reuse rename's workspace edit validation and per-buffer undo for text changes. Show every affected file in `Space a` before applying.
+   **Done when:** A two-file refactor updates an unsaved buffer and an unopened file as modified buffers. Cancelling or changing either target after preview applies nothing. Unsupported file operations are reported rather than partly applied.
+8. **Run language-server workspace commands.** Add `:lsp-workspace-command` with a picker of advertised commands labeled by server. Route command-only code actions through the same execution path. Handle `workspace/applyEdit` with the validation from feature 7.
+   **Done when:** A command runs once on the selected server. A requested edit can be reviewed and accepted or declined, and the server receives the correct result. Commands requiring unavailable arguments explain what is missing.
+
+### Then: navigate offline and debug locally
+
+9. **Fall back to Tree-sitter symbols.** Use syntax queries for `Space s` and `Space S` when no symbol provider is ready. Reuse project ignore rules, live buffer contents, picker previews, and jump history. Make workspace scans cancellable.
+   **Done when:** With servers disabled, find a decorated Python method and a Rust `impl` method across files, including an unsaved rename. Previewing leaves the buffer list alone; Ctrl-O returns after a jump.
+10. **Start a local debug session.** Implement the first [Helix-style debugger](https://docs.helix-editor.com/master/keymap.html#space-mode) workflow over the Debug Adapter Protocol. Use user-defined launch templates for `debugpy` and `lldb-dap`. Start with a Python script or an already-built Rust binary, breakpoints, continue, step over, stack frames, locals, and stop.
+    **Done when:** In each language, stop at a breakpoint, inspect a local, step, and end the session without losing edits. Missing adapters produce an actionable message.
+
+**Verification:** Use deterministic server or adapter fixtures for delayed replies, failures, and cancellation. Exercise shared editor behavior through both terminal and headless views. Smoke-test with bundled ty/Ruff and a two-crate Cargo workspace using rust-analyzer; run debugger checks when the adapters are installed.
+
 GUI work, broad Vim parity, large-file performance, and a dedicated references panel are later work.

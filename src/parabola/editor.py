@@ -1636,9 +1636,8 @@ class Editor:
             elif self._buffer_command(command):
                 return
             elif name in {"theme", "colorscheme"}:
-                if arguments:
-                    self.theme = load_theme(arguments[0], self.config.theme_directory)
-                self.status = f"Theme: {self.theme['name']}"
+                theme = load_theme(arguments[0], self.config.theme_directory) if arguments else self.theme
+                self._apply_theme(theme)
             elif command in {"wrap", "nowrap"}:
                 self.soft_wrap = command == "wrap"
                 if isinstance(self.goal_column, ScreenGoal):
@@ -1650,7 +1649,7 @@ class Editor:
                     for services in self.workspaces.documents.values():
                         services.cancel_inlay_hints()
                 self.status = "Inlay hints enabled" if self.inlay_hints else "Inlay hints disabled"
-            elif command in PICKER_COMMANDS:
+            elif command in PICKER_COMMANDS or command == "themes":
                 self._picker(Command("picker", text=command))
             elif command == "last-picker":
                 if self.last_picker is None:
@@ -1744,6 +1743,10 @@ class Editor:
     def _leader_command(self, command):
         self.execute(command.text)
 
+    def _apply_theme(self, theme):
+        self.theme = theme
+        self.status = f"Theme: {theme['name']}"
+
     def _picker(self, command, *, query="", state=None):
         if self.picker is not None:
             self.picker.close()
@@ -1808,6 +1811,7 @@ class Editor:
             "pop-directory": "Restore the most recently saved directory",
             "rename": "Rename a symbol across the workspace",
             "theme": "Change the color theme",
+            "themes": "Browse and preview color themes",
             **{name: f"Go to {name.replace('-', ' ')}" for name in GOTO_REQUESTS},
         }
         arguments = {"edit": "<path>", "read": "<path>", "change-current-directory": "<path>", "push-directory": "<path>",

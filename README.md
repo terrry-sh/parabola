@@ -355,7 +355,9 @@ Set `theme` at the top level of `config.toml`, before any TOML table:
 theme = "dark"
 ```
 
-Use `:theme <name>` or `:colorscheme <name>` to switch for the current session, and `:theme` to show the active theme. For example, `:theme pinkmare` switches to Pinkmare.
+Use `:themes` to browse bundled and custom themes in a searchable picker with a live syntax-highlighted code preview. Type to filter, use Up/Down or Ctrl-P/Ctrl-N to preview the colors, press Enter to apply the selected theme for the current session, or Escape to restore the active theme. The active theme is marked in the list. The picker is also available in the command palette (`Space ?`).
+
+Use `:theme <name>` or `:colorscheme <name>` to switch directly for the current session, and `:theme` to show the active theme. For example, `:theme pinkmare` switches to Pinkmare.
 
 Parabola ships these themes:
 
@@ -523,7 +525,7 @@ For `zj`, `zk`, `H`, `M`, `L`, and `gW`, also pass `cursor_row`, the cursor's ze
 
 When Changes is open, `changes` includes sidebar `labels`, `selected`, `focus`, `staged`, and the diff `rows`. Diff rows use display coordinates: `top` is the first returned display row and `cursor_row` is relative to it. Editable rows have a zero-based document `line`; deleted and folded rows have none. `changes_top` scrolls the editable projection without changing the document viewport. In the normal editor, `git_marks` holds gutter markers for visible document rows when a comparison is available.
 
-`theme` contains the active `name` and a `styles` map of scope names to style tables with palette references resolved. [Highlight scope aliases](src/parabola/theme.py) map span names such as `number` to theme scopes such as `constant.numeric`. Attached TUIs use the server's active theme, including session changes made through `parabola.key`.
+`theme` contains the active `name` and a `styles` map of scope names to style tables with palette references resolved. [Highlight scope aliases](src/parabola/theme.py) map span names such as `number` to theme scopes such as `constant.numeric`. Attached TUIs use the server's active theme, including session changes made through `parabola.key`. While the theme picker is open, `picker.preview_theme` contains the resolved preview theme (or `null` when no valid theme is selected), and `picker.preview_spans` contains highlight ranges for the code sample when available. These affect display until the picker closes; only Enter changes the active `theme`.
 
 ## Development
 

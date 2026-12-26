@@ -467,9 +467,13 @@ def draw_picker(screen, picker, height, width, styles):
     if picker["preview"] and row < limit:
         draw_line(screen, row, "── Preview ──", 0, width, styles, "ui.picker", "ui.picker.preview.label")
         row += 1
+    preview_spans = picker.get("preview_spans")
     for index, text in enumerate(picker["preview"][:max(0, limit - row)]):
-        scope = "ui.picker.preview.current" if index == picker["preview_row"] else "ui.picker.preview"
-        draw_line(screen, row + index, text, 0, width, styles, "ui.picker", scope)
+        if preview_spans is not None:
+            draw_line(screen, row + index, text, 0, width, styles, spans=preview_spans[index], fill=True)
+        else:
+            scope = "ui.picker.preview.current" if index == picker["preview_row"] else "ui.picker.preview"
+            draw_line(screen, row + index, text, 0, width, styles, "ui.picker", scope)
     if height > 1:
         draw_line(screen, height - 1, picker["hint"], 0, width, styles, "ui.picker", "ui.picker.hint")
     screen.move(0, min(cells, width - 1))
@@ -674,8 +678,9 @@ def _run(screen, editor):
             popup_column = origin + cells - diff_viewport.left
         else:
             popup_row, popup_column = min(body - 1, (changes["selected"] or 0) + 1), 0
-        if styles is None or theme != state.get("theme"):
-            theme = state.get("theme")
+        display_theme = (state.get("picker") or {}).get("preview_theme") or state.get("theme")
+        if styles is None or theme != display_theme:
+            theme = display_theme
             styles = TerminalStyles(theme if theme is not None else load_theme("default"))
             screen.clear()
         screen.bkgdset(" ", styles.background)
