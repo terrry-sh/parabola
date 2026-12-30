@@ -83,10 +83,12 @@ class Transaction:
     after_positions: dict[int, int] = field(default_factory=dict)
     before_line_endings: tuple[str, str] | None = None
     after_line_endings: tuple[str, str] | None = None
+    before_final_ending: str | None = None
+    after_final_ending: str | None = None
 
     @property
     def edited(self):
-        return bool(self.changes) or self.after_line_endings is not None
+        return bool(self.changes) or self.after_line_endings is not None or self.after_final_ending is not None
 
 
 @dataclass
@@ -283,6 +285,22 @@ class Document:
                 self.pending.after_cursor = _map_redo_cursor(self.pending.after_cursor, start, end, len(text))
             self.change_count += 1
 
+    def set_final_ending(self, ending):
+        """Track an explicit EOF change, separately from automatic newlines on save."""
+        if self.pending is None:
+            raise RuntimeError("an edit requires an open transaction")
+        if ending != self.final_ending:
+            if self.pending.before_final_ending is None:
+                self.pending.before_final_ending = self.final_ending
+            self.pending.after_final_ending = ending
+            self._restore_final_ending(ending)
+            self.change_count += 1
+
+    def _restore_final_ending(self, ending):
+        if ending is not None:
+            self.final_ending = ending
+            self.final_newline = bool(ending)
+
     def set_line_ending(self, ending):
         if ending not in {"\n", "\r\n"}:
             raise ValueError("Expected LF or CRLF")
@@ -323,6 +341,10 @@ class Document:
                     group.after_cursor = _map_redo_cursor(group.after_cursor, change.start, end, len(change.inserted))
                 group.changes.extend(transaction.changes)
                 group.after_positions = transaction.after_positions
+                if transaction.after_final_ending is not None:
+                    if group.before_final_ending is None:
+                        group.before_final_ending = transaction.before_final_ending
+                    group.after_final_ending = transaction.after_final_ending
                 if transaction.after_line_endings is not None:
                     if group.before_line_endings is None:
                         group.before_line_endings = transaction.before_line_endings
@@ -373,11 +395,13 @@ class Document:
     def _undo_revision(self):
         node = self._history[self._revision]
         transaction = node.transaction
+        assert transaction is not None
         for change in reversed(transaction.changes):
             end = change.start + len(change.inserted)
             self.rope.replace(change.start, end, change.removed, update_syntax=not change.line_ending_edit)
             self._move_positions(change.start, end, len(change.removed), keep_start=change.line_ending_edit)
         self._restore_line_endings(transaction.before_line_endings)
+        self._restore_final_ending(transaction.before_final_ending)
         self._restore_positions(transaction.before_positions)
         self._history[node.parent].redo_child = self._revision
         self._revision = node.parent
@@ -397,6 +421,7 @@ class Document:
             end = change.start + len(change.removed)
             self.rope.replace(change.start, end, change.inserted, update_syntax=not change.line_ending_edit)
             self._move_positions(change.start, end, len(change.inserted), keep_start=change.line_ending_edit)
+        self._restore_final_ending(transaction.after_final_ending)
         self._restore_line_endings(transaction.after_line_endings)
         self._restore_positions(transaction.after_positions)
         self._history[self._revision].redo_child = revision

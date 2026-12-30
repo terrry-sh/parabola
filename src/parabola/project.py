@@ -42,11 +42,11 @@ PICKER_TITLES = {
     "themes": "Themes",
 }
 LEADER_COMMANDS = {
-    **PICKER_COMMANDS, "hover": "k", "select-references": "h", "changes": "g", "last-picker": "'", "windows": "w",
+    **PICKER_COMMANDS, "hover": "k", "select-references": "h", "changes": "g", "review": "R", "last-picker": "'", "windows": "w",
     "yank-active-to-clipboard": "Y",
 }
 LEADER_TITLES = {
-    **PICKER_TITLES, "hover": "Hover documentation", "changes": "Changes", "last-picker": "Last picker",
+    **PICKER_TITLES, "hover": "Hover documentation", "changes": "Changes", "review": "Review branches", "last-picker": "Last picker",
     "windows": "Windows", "select-references": "Select symbol references",
     "yank-active-to-clipboard": "Copy the active Visual range",
 }

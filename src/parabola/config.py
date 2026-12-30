@@ -15,6 +15,7 @@ from .input import (
     parse_key_sequence,
 )
 from .project import LEADER_COMMANDS
+from .review_store import TYPES, valid_type
 from .theme import theme_name
 
 
@@ -101,6 +102,48 @@ def _display_options(options):
 
 
 @dataclass(frozen=True)
+class ReviewOptions:
+    wrap: bool = False
+    word_diff: bool = True
+    relative_line_numbers: bool = False
+    single_file: bool = False
+    collapse_generated: bool = True
+    show_reviewed: bool = True
+    show_comments: bool = True
+    show_commits: bool = False
+    vim_comments: bool = True
+    minimal: bool = False
+    include_untracked: bool = True
+    use_ignore_file: bool = True
+    comment_types: tuple[str, ...] = TYPES
+
+    @classmethod
+    def parse(cls, table):
+        if not isinstance(table, dict):
+            raise TypeError("review must be a TOML table")
+        options = {}
+        labels = None
+        for key, value in table.items():
+            name = key.replace("-", "_")
+            if (
+                name not in cls.__dataclass_fields__
+                or name in options
+                or name == "comment_types" and labels is not None
+            ):
+                raise ValueError(f"Unknown or duplicate review option: {key}")
+            if name == "comment_types":
+                if (not isinstance(value, list) or not value or not all(map(valid_type, value))
+                        or len(set(value)) != len(value)):
+                    raise ValueError(f"review.{key} must list unique, nonempty labels of up to 40 characters")
+                labels = tuple(value)
+                continue
+            if not isinstance(value, bool):
+                raise TypeError(f"review.{key} must be true or false")
+            options[name] = value
+        return cls(comment_types=labels or TYPES, **options)
+
+
+@dataclass(frozen=True)
 class Config:
     insert_final_newline: bool = True
     language_servers: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -117,6 +160,7 @@ class Config:
     inlay_hints: bool = False
     keymaps: ModeKeymaps = field(default_factory=dict)
     display: dict = field(default_factory=dict)
+    review: ReviewOptions = field(default_factory=ReviewOptions)
 
     @classmethod
     def load(cls, path=None):
@@ -152,7 +196,7 @@ class Config:
         if not isinstance(bindings, dict):
             raise TypeError("keybindings must be a TOML table")
         keys = {name: bindings.get(name, key) for name, key in LEADER_COMMANDS.items()}
-        for name in ("diagnostics", "hover", "select-references", "code-actions", "workspace-diagnostics", "changes",
+        for name in ("diagnostics", "hover", "select-references", "code-actions", "workspace-diagnostics", "changes", "review",
                      "jumplist", "command-palette", "last-picker", "file-explorer", "file-explorer-here", "windows",
                      "yank-active-to-clipboard"):
             if name not in bindings and keys[name] in (key for other, key in keys.items() if other != name):
@@ -172,7 +216,7 @@ class Config:
         return cls(value, languages, commands, leader, keys, format_on_save, fix_on_save,
                    theme=theme, theme_directory=path.parent / "themes",
                    auto_indent=auto_indent, auto_pairs=auto_pairs, soft_wrap=soft_wrap, inlay_hints=inlay_hints,
-                   keymaps=keymaps, display=_display_options(options))
+                   keymaps=keymaps, display=_display_options(options), review=ReviewOptions.parse(data.get("review", {})))
 
     @staticmethod
     def _keymaps(tables):
@@ -180,8 +224,8 @@ class Config:
             raise TypeError("keys must be a TOML table")
         keymaps = {}
         for mode, entries in tables.items():
-            if mode not in KEYMAP_MODES:
-                raise ValueError(f"Unknown keymap mode: {mode} (expected normal, insert, or visual)")
+            if mode not in (*KEYMAP_MODES, "review"):
+                raise ValueError(f"Unknown keymap mode: {mode} (expected normal, insert, visual, or review)")
             if not isinstance(entries, dict):
                 raise TypeError(f"keys.{mode} must be a TOML table")
             mappings = {}

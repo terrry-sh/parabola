@@ -1,10 +1,12 @@
 """Parabola's MessagePack-RPC adapter for a single local UI client."""
 
 import os
+import select
 import socket
 
 import msgpack
 
+REVIEW_METHODS = ("parabola.review", "parabola.review_comment", "parabola.review_resolve")
 MAX_MESSAGE = 8 * 1024 * 1024
 
 
@@ -23,10 +25,19 @@ def dispatch(editor, request):
     result, error = None, None
     if method == "parabola.info" and arguments == []:
         result = {"version": 1}
-    elif (method == "parabola.view" and isinstance(arguments, list) and len(arguments) in {2, 3}
+    elif method in REVIEW_METHODS and isinstance(arguments, list):
+        if editor.review is None:
+            error = "No active review"
+        else:
+            try:
+                result = editor.review.rpc(method, arguments)
+            except (OSError, ValueError) as exc:
+                error = str(exc)
+    elif (method == "parabola.view" and isinstance(arguments, list) and len(arguments) in {2, 3, 4}
           and all(type(argument) is int for argument in arguments)
           and arguments[0] >= 0 and 1 <= arguments[1] <= 500
-          and (len(arguments) == 2 or arguments[2] >= 0)):
+          and (len(arguments) == 2 or arguments[2] >= 0)
+          and (len(arguments) < 4 or 1 <= arguments[3] <= 16384)):
         result = editor.view(*arguments)
     elif method == "parabola.panes" and arguments == []:
         result = editor.pane_layout()
@@ -69,32 +80,8 @@ def serve(editor, path):
             os.umask(previous)
         identity = path.stat()
         try:
-            listener.listen(1)
-            listener.settimeout(0.15)
-            while not editor.closed:
-                editor.poll()
-                try:
-                    connection, _ = listener.accept()
-                except TimeoutError:
-                    continue
-                with connection:
-                    connection.settimeout(0.15)
-                    unpacker = messages()
-                    while not editor.closed:
-                        editor.poll()
-                        try:
-                            payload = connection.recv(65_536)
-                            if not payload:
-                                break
-                            unpacker.feed(payload)
-                            for request in unpacker:
-                                send(connection, dispatch(editor, request))
-                                if editor.closed:
-                                    break
-                        except TimeoutError:
-                            continue
-                        except (ValueError, OSError, msgpack.UnpackException):
-                            break
+            listener.listen()
+            serve_clients(editor, listener)
         finally:
             try:
                 current = path.lstat()
@@ -102,6 +89,48 @@ def serve(editor, path):
                     path.unlink()
             except FileNotFoundError:
                 pass
+
+
+def serve_clients(editor, listener):
+    # Only one connection drives the UI. Review-only clients can query the
+    # same session while it is attached. All mutations stay on the core thread.
+    clients = {}
+    ui = None
+    try:
+        while not editor.closed:
+            editor.poll()
+            ready, _, _ = select.select([listener, *clients], [], [], 0.15)
+            for connection in ready:
+                if connection is listener:
+                    client, _ = listener.accept()
+                    client.settimeout(0.15)
+                    clients[client] = messages()
+                    continue
+                try:
+                    payload = connection.recv(65_536)
+                    if not payload:
+                        raise EOFError
+                    unpacker = clients[connection]
+                    unpacker.feed(payload)
+                    for request in unpacker:
+                        if not isinstance(request, list) or len(request) != 4:
+                            raise ValueError("Invalid request")
+                        if request[2] not in ("parabola.info", *REVIEW_METHODS):
+                            if ui is not None and ui is not connection:
+                                send(connection, [1, request[1], "Another UI is attached", None])
+                                continue
+                            ui = connection
+                        send(connection, dispatch(editor, request))
+                        if editor.closed:
+                            return
+                except (EOFError, ValueError, OSError, msgpack.UnpackException):
+                    if ui is connection:
+                        ui = None
+                    del clients[connection]
+                    connection.close()
+    finally:
+        for connection in clients:
+            connection.close()
 
 
 class RemoteEditor:
@@ -142,7 +171,9 @@ class RemoteEditor:
     def poll(self):
         pass
 
-    def view(self, top, height, changes_top=0):
+    def view(self, top, height, changes_top=0, width=None):
+        if width is not None:
+            return self.call("parabola.view", top, height, changes_top, width)
         if changes_top:
             return self.call("parabola.view", top, height, changes_top)
         return self.call("parabola.view", top, height)

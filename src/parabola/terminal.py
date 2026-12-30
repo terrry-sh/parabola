@@ -387,6 +387,162 @@ def draw_changes(screen, changes, viewport, body, width, tab_width, column, styl
         draw_line(screen, 0, changes["note"], 0, width - origin, styles, "ui.virtual", origin=origin)
 
 
+def draw_review(screen, review, height, width, styles):
+    """Draw a review directly from the core's display rows, including over splits."""
+    minimal = review.get("minimal", False)
+    body = max(1, height - (1 if minimal else 2))
+    panel = review["panel"]
+    origin = panel + bool(panel)
+    split = review["layout"] == "split"
+    pane = (width - origin - 1) // 2 if split else width - origin
+    gutter = review["gutter"]
+    code = review["code_width"]
+    cursor = review["cursor_row"]
+    tree = review["focus"] == "tree"
+    diff_focus = review["focus"] == "diff"
+    column = origin + ((pane + 1) if split and review["side"] == "new" else 0)
+    hint = "F files  F4 comments  F5 commits  o scope  ]c hunk  u revert  c comment  r reviewed  ? help  q back"
+    if tree:
+        hint = "j/k files  Enter open  / find  i/e filter  I/E clear  o/O expand/collapse  F3 diff"
+    elif review["focus"] == "comments":
+        hint = "j/k comments  Enter jump  e edit  x resolve  d delete  Y copy  F4 diff"
+    elif review["focus"] == "commits":
+        hint = "j/k commits  Space select  Enter review  F5 diff"
+    if panel:
+        draw_line(screen, 0, " Files  " + review.get("filters", ""), 0, panel, styles, "ui.picker.prompt")
+        for y in range(body):
+            if panel < width:
+                add(screen, y, panel, "│", styles.attr("ui.virtual"))
+        for i, label in enumerate(review["labels"]):
+            selected = review["selected"] == i
+            scope = "ui.picker.selected" if selected else "ui.virtual" if "✓" in label else "ui.text"
+            draw_line(screen, i + 1, " " + label, 0, panel, styles, scope, fill=selected)
+        for section in review.get("panels", ()):
+            top = section["top"]
+            focused = section["name"] == review["focus"]
+            draw_line(screen, top, " " + section["title"], 0, panel, styles, "ui.picker.prompt", fill=True)
+            for i, label in enumerate(section["labels"]):
+                selected = focused and section["selected"] == i
+                draw_line(screen, top + 1 + i, " " + label, 0, panel, styles,
+                          "ui.picker.selected" if selected else "ui.text", fill=selected)
+            if focused:
+                cursor, column = top + 1 + section["selected"], 0
+    for y, row in enumerate(review["rows"]):
+        if origin >= width:
+            break
+        kind = row["kind"]
+        current = y == cursor and diff_focus
+        if "old" not in row:
+            scope = {"file": "ui.statusline", "hunk": "function", "comment": "markup.heading"}.get(kind, "ui.virtual")
+            draw_line(screen, y, " " + row["text"], 0, width - origin, styles, scope,
+                      "ui.cursor.secondary" if current else None, origin=origin, fill=kind == "file")
+            continue
+        if split:
+            add(screen, y, origin + pane, "│", styles.attr("ui.virtual"))
+        for side in (("old", "new") if split else ("new" if row["new"] else "old",)):
+            cell = row[side]
+            if not cell or cell["left"] < 0:
+                continue
+            x = origin + (pane + 1 if split and side == "new" else 0)
+            active = current and (not split or side == review["side"] or not row[review["side"]])
+            if active:
+                column = x + gutter - 1
+            mark = " " if kind == "context" else "+" if side == "new" else "−"
+            scope = {"+": "diff.insert", "−": "diff.delete"}.get(mark)
+            if cell["left"]:
+                prefix = "↪".rjust(gutter)
+            elif gutter == 1:
+                prefix = mark
+            elif "relative" in row:
+                prefix = f"{row['relative']:>{gutter - 2}} {mark}"
+            elif split:
+                prefix = f"{cell['number']:>5} {mark}"
+            else:
+                old = row["old"]["number"] if row["old"] else ""
+                new = row["new"]["number"] if row["new"] else ""
+                prefix = f"{old:>5} {new:>5} {mark}"
+            draw_line(screen, y, prefix, 0, gutter, styles, scope or "ui.linenr",
+                      "ui.picker.selected" if active else None, origin=x)
+            x += gutter
+            if x >= width:
+                continue
+            if pane - code - gutter > 0:
+                draw_line(screen, y, cell["author"], 0, 12, styles, "ui.virtual", origin=x)
+                x += 13
+            text = cell["text"] + ("⏎" if cell["no_newline"] else "")
+            draw_line(screen, y, text, cell["left"] + review["left"], cell["width"] or code, styles, scope,
+                      "ui.selection" if cell.get("selected") else None, origin=x, tab_width=4,
+                      spans=cell["highlights"], marked=cell["emphasis"])
+    if tree:
+        cursor, column = min(body - 1, review["selected"] + 1), 0
+    menu = review.get("menu")
+    if menu and menu["action"] == "revert":
+        # Keep the hunk visible while confirming the destination.
+        choice = "[Y/n]" if menu["selected"] else "[y/N]"
+        hint = f"{choice} {menu['title']}  ·  Esc cancel"
+    elif menu:
+        screen.erase()
+        prompt = menu["title"] + (" › " + menu["query"] if menu["searchable"] else "")
+        draw_line(screen, 0, prompt, 0, width, styles, "ui.picker.prompt")
+        for i, text in enumerate(menu["labels"]):
+            selected = i == menu["selected"]
+            draw_line(screen, i + 1, text, 0, width, styles, "ui.picker.selected" if selected else None,
+                      fill=selected)
+        if not menu["labels"] and body > 1:
+            draw_line(screen, 1, "No entries", 0, width, styles, "ui.virtual")
+        cursor, column = min(body - 1, menu["selected"] + 1), 0
+        hint = "↑/↓ select  Enter open  Esc back" if menu["searchable"] else "j/k scroll  Esc back"
+        if menu["action"] == "commit":
+            hint = "Space select commits  Enter review selection  Esc back"
+        elif menu["action"] == "stage":
+            hint = "y stage listed files  n/Esc cancel"
+        elif menu["action"] == "help":
+            hint = "/ filter  Enter finish filter  n/N move  ? close"
+        elif menu["action"] == "summary":
+            hint = "j/k select  Enter jump  e edit  d delete  x resolve  Y copy"
+        elif menu["action"] == "scope":
+            hint = "j/k select  Enter apply  Esc back"
+        elif menu["action"] == "note":
+            hint = "e edit  d delete  x resolve  Esc back"
+        elif menu["action"] in ("delete", "clear"):
+            hint = "j/k select  Enter confirm  Esc cancel"
+    draft = review.get("draft")
+    if draft:
+        lines = draft["text"].split("\n")
+        before = draft["text"][:draft["caret"]]
+        row = before.count("\n")
+        cells = line_width(before.split("\n")[-1], 4)
+        count = min(max(1, body - 1), max(3, min(10, len(lines))))
+        first = max(0, row - count + 1)
+        if body > 1:
+            draw_line(screen, body - count - 1, f" {draft['mode'].upper()}  ·  {draft['type']}  ·  {draft['location']}", 0, width,
+                      styles, "ui.menu", fill=True)
+        for i in range(count):
+            left = max(0, cells - width + 1) if first + i == row else 0
+            text = lines[first + i] if first + i < len(lines) else ""
+            selection = draft["selection"]
+            span = selection["spans"][first+i] if selection and first+i < len(lines) else None
+            draw_line(screen, body - count + i, text, left, width, styles, "ui.picker", fill=True, tab_width=4,
+                      selection=span if selection and not selection["blockwise"] else None,
+                      block=span if selection and selection["blockwise"] else None)
+        cursor, column = body - count + row - first, min(cells, width - 1)
+        hint = "" if draft["suggestion"] else "Tab type  "
+        if draft.get("vim", True):
+            hint += "Ctrl-S save  Esc " + ("cancel" if draft["mode"] == "normal" else "normal")
+        else:
+            hint += "Enter save  Ctrl-J newline  Esc cancel"
+    if height > 1 and not minimal:
+        title = f" REVIEW  {review['title']}   {review['stats']}   {review['layout']}   {review['path']}"
+        draw_line(screen, height - 2, title, 0, width, styles, "ui.statusline", fill=True)
+    prompt = draft["prompt"] if draft else review["prompt"]
+    status = prompt or review["status"] or ("" if minimal and not (draft or menu or tree) else hint)
+    left = max(0, line_width(prompt, 8) - width + 1)
+    draw_line(screen, height - 1, status, left, width, styles, "ui.command.status")
+    if prompt:
+        cursor, column = height - 1, line_width(prompt, 8) - left
+    screen.move(min(cursor, height - 1), min(column, width - 1))
+
+
 def draw_statusline(screen, y, width, styles, state, active, buffers_by_pane):
     row, column = state["cursor"]
     changes = state.get("changes")
@@ -568,10 +724,12 @@ class TerminalInput:
         self.payload = None
         self.tail = deque(maxlen=len(PASTE_END))
 
-    def read(self, can_cycle):
+    def read(self, can_cycle, *, distinguish_linefeed=False):
         if self.payload is not None:
             return self._read_paste()
         key = self.screen.get_wch()
+        if distinguish_linefeed and key == "\n":
+            return "<C-j>"
         if key != "\x1b":
             return key_event(key)
         following = []
@@ -651,6 +809,29 @@ def _run(screen, editor):
         buffer = buffers_by_pane[active]
         viewport = viewports.setdefault((active, buffer), Viewport())
         diff_viewport = diff_viewports.setdefault((active, buffer), Viewport())
+        if layout.get("review"):
+            state = editor.view(viewport.top, min(500, rows + bool(layout.get("review_minimal"))), 0, width)
+            display_theme = state["review"].get("preview_theme") or state["theme"]
+            if styles is None or theme != display_theme:
+                theme = display_theme
+                styles = TerminalStyles(theme)
+                screen.clear()
+            screen.bkgdset(" ", styles.background)
+            screen.erase()
+            draw_review(screen, state["review"], min(502, height), width, styles)
+            screen.refresh()
+            try:
+                draft = state["review"].get("draft")
+                key = keys.read(False, distinguish_linefeed=bool(draft and not draft.get("vim", True)))
+            except KeyboardInterrupt:
+                key = "<Esc>"
+            except curses.error:
+                continue
+            if isinstance(key, Paste):
+                editor.paste(key.text)
+            elif key is not None:
+                editor.feed(key, viewport_size=(body, width))
+            continue
         state = editor.view(viewport.top, rows, diff_viewport.top)
         live_buffers = {item["number"] for item in state["buffers"]}
         for views in (viewports, diff_viewports):

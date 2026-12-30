@@ -36,6 +36,18 @@ The root and open documents served by a language-server instance. Its root can b
 
 A keyboard-driven list of navigation targets or proposed edits with a preview. Previewing an item does not open it or change the active buffer.
 
+**Review**
+
+A saved comparison with comments, suggestions and reviewed marks. A branch review normally shows changes from the branches’ common ancestor to the feature tip. A local review can compare the index or a snapshot of the working tree, including unsaved buffers.
+
+**Review checkpoint**
+
+A saved branch tip used as the starting point for an incremental review. Refreshing a review preserves the checkpoint until you explicitly advance it.
+
+**Hunk**
+
+A group of nearby changed lines in a file. Review keeps hunk identity independent of the amount of unchanged context displayed.
+
 **Jump list**
 
 The session's history of cursor locations before jumps. Jumping backward captures the departure point so it can be revisited when jumping forward.

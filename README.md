@@ -29,6 +29,7 @@ Press Space in Normal mode to show the leader menu, then press a listed key to r
 | `Space k` | `:hover` | Show type information and documentation under the cursor |
 | `Space a` | `:code-actions` | Preview and apply code actions at the cursor or for a Visual selection |
 | `Space g` | `:changes` | Review and edit Git changes |
+| `Space R` | `:review` | Start or resume a code review |
 | `Space j` | `:jumplist` | Browse previous jumps with a preview |
 | `Space ?` | `:command-palette` | Find and run a command by name |
 | `Space '` | `:last-picker` | Reopen the last picker with its query and options |
@@ -263,6 +264,7 @@ workspace-diagnostics = "D"
 hover = "k"
 code-actions = "a"
 changes = "g"
+review = "R"
 ```
 
 ### Gutters, whitespace and status line
@@ -306,7 +308,7 @@ Custom status lines also accept `file-name` for the full path, `total-line-numbe
 
 ### Keymaps
 
-Use `[keys.normal]`, `[keys.insert]`, and `[keys.visual]` to customize editing keys by mode. The Visual table applies to characterwise, linewise, and blockwise selections. Existing bindings still work unless you override them.
+Use `[keys.normal]`, `[keys.insert]`, `[keys.visual]` and `[keys.review]` to customize keys by mode. The Visual table applies to characterwise, linewise, and blockwise selections. Existing bindings still work unless you override them.
 
 ```toml
 [keys.normal]
@@ -318,6 +320,11 @@ jk = "<Esc>"
 
 [keys.visual]
 x = "y"
+
+[keys.review]
+J = "]f"
+K = "[f"
+"<F6>" = ":review-scope"
 ```
 
 Values are built-in key sequences, Ex commands starting with `:`, or `false` to disable a binding. Use names such as `<Esc>`, `<CR>`, `<Left>`, `<F5>`, and `<Space>` for special keys. A mapped sequence uses the built-in meanings of its keys, so mappings do not expand recursively. A partial sequence waits up to half a second before resolving. In the example, `j` still types normally in Insert mode if you pause or follow it with a key other than `k`. Keymaps apply at editing-command boundaries; operator motions, leader-menu choices, prompts, and pickers keep their existing keys.
@@ -345,7 +352,138 @@ Run `:changes` or `Space g` in a Git checkout. To open there directly, run `para
 - Use `j`/`k` or the arrow keys to browse the changed files and preview their diffs. Ctrl-U/Ctrl-D scroll the preview. `S` means staged, `W` means unstaged, `?` means untracked, `!` means unmerged, and `*` means unsaved. The normal file picker shows these same badges.
 - Press Enter to edit at the first hunk. The diff compares `HEAD` with your live buffer and updates as you type. The deleted lines and collapsed context are display rows; Vim motions and edits operate on the file itself, revealing context as needed. `⏎` marks a changed line without a final newline. Save with `:w`. Press F3 to return to the sidebar or Escape from the sidebar to close Changes.
 - Use Tab in the sidebar or F4 in Changes to switch to the read-only staged diff against `HEAD`. Stage and commit with your usual Git tool.
+- In the editor or editable diff, `:revert-hunk` restores the change under the cursor from HEAD in one buffer edit. Use `u` to undo or `:w` to save.
 - Use `[c` and `]c` to jump between hunks, or `[G` and `]G` to go directly to the first and last hunk. These keys work in the editable diff and the normal editor. The normal editor marks additions, replacements, and deletions in the gutter.
+
+## Code review
+
+Press **Space R** to choose a feature branch and then its base, or pick a local snapshot. Type to filter, use the arrow keys to select, and press Enter to confirm each choice. You can pick local branches, remote-tracking branches and tags. To enter a commit ID directly, use a command.
+
+```sh
+parabola --review main...feature/auth .
+```
+
+A branch comparison reads committed Git objects, so you can review two other branches while your checkout contains local edits. Browsing and commenting leave the checkout and index untouched. Feedback stays local. Use `:changes` to edit the working tree directly.
+
+| Command | Comparison |
+| --- | --- |
+| `:review` | Choose a branch comparison, working tree, staged or unstaged changes, or current branch with local edits |
+| `:review main` | Review the current branch since its common ancestor with main |
+| `:review feature/a...feature/b` | Review what feature/b introduced since its common ancestor with feature/a |
+| `:review feature/a..feature/b` | Compare the two tips directly, including differences from changes unique to feature/a |
+| `:review working` | Compare HEAD with the working tree, including staged changes, non-ignored untracked files and unsaved buffers |
+| `:review staged` | Compare HEAD with the index |
+| `:review unstaged` | Compare the index with the working tree, including untracked files and unsaved buffers |
+| `:review main --working` | Compare the common ancestor of main and the current branch with the working tree |
+| `:review-commits main..HEAD` | Pick one or more commits from a range to review together |
+| `:review-commit HEAD~2` | Compare a single commit with its first parent, or an empty tree for a root commit |
+| `:review-history` | Browse the focused file's history through renames |
+| `:reviews` | Reopen a saved comparison |
+
+Local reviews freeze the content when you open them. Press Ctrl-R to include later edits. In the commit picker, use Space or Tab to toggle commits and Enter to open the selection. With nothing marked, Enter opens the highlighted commit. Parabola replays the selected first-parent patches oldest first in a temporary Git index. If a patch depends on a skipped commit, include the dependency and try again. Press `q` to return to the commit picker.
+
+The sidebar follows the cursor through a continuous diff. The file header stays visible while you scroll. At wider terminal sizes Review shows both sides together. In collapsed mode removed lines become markers. Press Enter on one to reveal its original text. Large files, binary content, symlinks and submodules have summary rows. Lockfiles and common generated files start folded. On Git versions that support reading attributes from a tree, Review also honors `linguist-generated` and `-linguist-generated` in the reviewed branch’s `.gitattributes`. Use `:generated` to toggle generated file folding.
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k`, Ctrl-D / Ctrl-U, `gg` / `G` | Move a row, half a screen, or to the beginning or end |
+| Ctrl-F / Ctrl-B, Ctrl-E / Ctrl-Y | Move a full page or scroll by one row |
+| `gt`, `gm`, `gb` | Position the current row at the top, middle or bottom. Also available as `:zt`, `:zz`, `:zb` |
+| `42G`, `:42`, `:o42` | Jump to line 42 on the new side with either of the first two commands, or on the old side with the third |
+| `[c` / `]c`, `[f` / `]f`, `[m` / `]m` | Previous / next hunk, file, or inline comment |
+| `F`, `z`, `o` | Fuzzy-find a visible file, toggle single-file focus, or choose a review scope |
+| `f`, F3, Ctrl-W `h` / `l` | Show or hide the sidebar, focus it, or switch sides |
+| F4, F5, Ctrl-W `j` / `k` | Focus comments, focus commits, or cycle between panels |
+| `Space`, Enter, `&`, `{` / `}` | Fold a file or directory, expand or collapse a gap, toggle full context, or adjust context |
+| `t`, `T` | Cycle unified, split and collapsed layouts, or restore automatic layout |
+| `w`, `W`, `B`, Left / Right | Toggle wrap, word highlighting or author names, or pan horizontally |
+| `/`, `n` / `N` | Search visible code, headers and comments. Escape clears highlights and keeps the query for repeat searches |
+| `p`, `X` | Include or exclude matching paths. Clear the prompt and press Enter to remove the filter |
+| Ctrl-R in `/`, `p` or `X` | Switch between literal and regular expression matching |
+| `H`, `A`, `a` | Hide reviewed files, show annotated files only, or toggle agent notes |
+| `u`, `U` | Revert the current hunk, or undo a previous revert in this session |
+| `r`, `R`, Tab / Shift-Tab | Toggle file or hunk progress, or jump between unreviewed files |
+| `s`, `l`, `L` | Show the overview, comparison commits or file history |
+| `gf` | Open matching local source with normal editing commands. If it differs, read the full snapshot instead |
+| `?`, `q` | Show keys or return to the previous view |
+
+Counts work with motions. Try `5j`, `2]c` or `3]f`. The shortcuts `;p`, `;e`, `;f`, `;s`, `;n` and `;c` open the file picker, toggle the sidebar, toggle focus, toggle the commit panel, toggle relative numbers and start a review comment. Use `?` then `/` to filter the shortcut list.
+
+In single-file focus, scrolling, `gg`, `G`, search and hunk navigation stay inside the current file. Use `[f`, `]f`, the sidebar or `F` to change files. The commands `:review-files` and `:review-focus` also open the picker and toggle focus.
+
+### Review panels and settings
+
+In the **file tree** (F3), `o` expands all directories and `O` collapses them. Type `/` to find a path, use `n` or `N` to step through matches and press Enter to visit the file. The `i` and `e` prompts include or exclude paths by regular expression. Clear them with `I` and `E`. The additions and deletions in the status line reflect the visible paths.
+
+The **comments** panel (F4) lists comments across files. Use `j` and `k` to select, Enter to jump, `e` to edit, `x` to resolve or reopen, `Y` to copy and `d` to request deletion. The **commits** panel (F5) accepts Space to mark commits and Enter to review the selection. Press the same function key again to return to the diff.
+
+Set defaults in your Parabola configuration. The following values match a fresh installation.
+
+```toml
+[review]
+single-file = false
+show-comments = true
+show-commits = false
+show-reviewed = true
+collapse-generated = true
+relative-line-numbers = false
+wrap = false
+word-diff = true
+minimal = false
+vim-comments = true
+include-untracked = true
+use-ignore-file = true
+comment-types = ["Note", "Issue", "Suggestion", "Question", "Praise"]
+```
+
+Within Review, `:set wrap`, `:set nowrap` and `:set wrap!` enable, disable and toggle wrapping. The same syntax works with `relativenumber`, `worddiff`, `comments`, `commits`, `reviewed`, `generated`, `minimal`, `vim`, `ignore` and `untracked`. Use `:theme` to preview themes, Enter to apply one and Escape to cancel.
+
+Put Git-style patterns in `.tuicrignore` at the root of your checkout to skip paths in any comparison. For example, use `dist/*` followed by `!dist/README.md` on a separate line to keep the README visible. Refresh with Ctrl-R after editing the rules. Use `:set noignore` to show excluded paths and `:set nountracked` to hide untracked files. Excluded files stay out of progress totals and staging prompts. Their saved comments remain available in the comments panel and exports.
+
+### Staging reviewed files
+
+In `:review working`, `:review unstaged` or `:review main --working`, mark files with `r` and run `:stage` or `:review-stage`. Check the list and press `y` to stage **all changes in the listed files**, including reviewed paths hidden by search or progress filters. Escape cancels. Already staged and branch-only changes are skipped. The command checks the checkout, index and reviewed text before staging. Save unsaved buffers and refresh first. Use Git directly for non-text files and large files shown as summaries.
+
+### Reverting hunks
+
+Jump to a hunk with `]c` and press `u` or run `:review-revert-hunk`. Check the destination in the prompt. Press `y` to confirm or Escape to cancel. The other hunks stay intact.
+
+- In a working-tree review, the revert writes the working file. If it has unsaved edits, the change stays in the buffer. Reverting a whole added file can delete it, and reverting a deletion recreates the file.
+- In `:review unstaged`, the hunk returns to its staged version. Both revert and undo leave the index untouched.
+- In `:review staged`, this unstages just the selected hunk. The working file and open buffers keep their edits.
+- In a branch or single-commit review, the reviewed tip must be checked out and the file must match. The revert creates a local edit and opens a working-tree comparison. Press `q` to return to the committed comparison. Git history stays intact.
+
+Press `U` or run `:review-undo` to reverse the last revert in the current local comparison, even if the file disappeared from the diff. Parabola keeps the last 30 reversions in memory and checks for newer edits before applying either action. Refresh with Ctrl-R if the snapshot is stale.
+
+### Reviewing a branch in multiple passes
+
+Marking a file complete advances to the next unreviewed file. Press `q` to return to editing and **Space R** to resume. Ctrl-R or `:review-refresh` reloads the branch tips. `:review-watch` toggles automatic refresh while Review is open. Watching follows branch tips, the index or working files according to the comparison. It pauses during comment entry, menus and selections. Switching branches stops a local watch.
+
+Press `o` or run `:review-scope` to show the whole comparison, remaining unreviewed files or files with unresolved comments. On branch reviews you can also select commits or review changes since a checkpoint.
+
+The first branch tip you review is the initial checkpoint. Run `:review-checkpoint` to move it to the tip currently on screen. After more commits arrive, `:review-since` refreshes the branch and compares that checkpoint directly with the latest tip. This catches reverts even when the file has disappeared from the full branch diff. The incremental comparison has its own comments and progress. Press `q` to return to the branch, then advance the checkpoint when ready.
+
+### Comments and feedback
+
+Press `c` on a code line or select a range with `v` and motion keys before pressing `c`. Use `C` for a file or `S` for the whole review. Tab and Shift-Tab cycle through the configured `comment-types`. New comments start with the first label. Saved comments keep their original labels when you change the list. Drafts start in Insert mode. Enter inserts a newline and Escape switches to Normal mode for Vim motions, edits and undo. Ctrl-S or `:w` saves the draft. Escape in Normal mode or `:q` discards it. The original path, side, revision and inclusive line range travel with the comment. From a matching unmodified local buffer, run `:review-note` to comment on the current line of the last comparison.
+
+On the new side of a diff, press `I` on one line or select lines with `v` and press `s` to suggest a replacement. The draft starts in Normal mode with the original code. Edit it and save to attach the suggestion to the review. This leaves the source unchanged. Markdown exports include a suggestion block and JSON includes both original and replacement text.
+
+Paste directly on a code line or range to start a comment. In a range, Enter starts a comment and `y` copies the source lines. Use `Y` to copy one comment. For plain text entry, run `:novim`. Enter then saves, Ctrl-J inserts a newline, and Escape cancels. Run `:set vim` to restore modal editing.
+
+Press `@` to browse comments or run `:summary` for unresolved comments. On a comment, `e` edits, `d` asks for deletion and `x` resolves or reopens. Press `P` to preview Markdown or `y` to copy it to the editor host's clipboard. Use `:review-export notes.md` or `:review-export notes.json` to create a new file. Exports include filtered and resolved comments. Outdated comments retain their original revision.
+
+List saved reviews or print their feedback directly from the terminal. Use the target shown by `--list-reviews`. Both commands accept `--json`. They read the last saved snapshot without refreshing revisions, so you can still export a branch comparison after deleting the branch.
+
+```sh
+parabola --list-reviews .
+parabola --review main...feature/auth --stdout .
+parabola --review unstaged --stdout --json .
+```
+
+Short commands inside Review include `:e` to reload, `:w` to save progress, `:wq` to save and return to the editor, `:sessions` for saved reviews, `:clip` to copy Markdown and `:file PATH` to export to a new file. `:clearc` asks before clearing comments. `:clear` asks before clearing comments and progress together.
+
+Reviews are saved under `$XDG_STATE_HOME/parabola/reviews` (default `~/.local/state/parabola/reviews`), separated by checkout and comparison. Local snapshots also keep separate records per branch. Progress survives for files whose paths, modes and content still match. A changed or removed file's notes become outdated. If two sessions change the same review, the later save reports a conflict. Export that session's feedback before leaving.
 
 ## Themes
 
@@ -490,16 +628,21 @@ uv run parabola --listen /path/to/parabola.sock notes.txt
 uv run parabola --connect /path/to/parabola.sock
 ```
 
-The headless instance accepts one UI connection at a time. Disconnecting leaves the editing session running. Its local API uses standard MessagePack-RPC request and response arrays on a Unix-domain socket. Version 1 supports:
+The headless instance accepts one controlling UI at a time. Other local connections can read and annotate the active review while the UI remains attached. Disconnecting leaves the editing session running. Its local API uses standard MessagePack-RPC request and response arrays on a Unix-domain socket. Version 1 supports:
 
 | Method | Arguments | Result |
 | --- | --- | --- |
 | `parabola.info` | `[]` | `{"version": 1}` |
-| `parabola.view` | `[top, height]` or `[top, height, changes_top]` | Document lines and render state for the requested viewport |
+| `parabola.view` | `[top, height]`, `[top, height, changes_top]` or `[top, height, changes_top, width]` | Document lines and render state for the requested viewport |
 | `parabola.panes` | `[]` | Active window ID, split layout, window/buffer pairs, and overlay state |
 | `parabola.pane_view` | `[window, top, height]` | Document render state for a specific window |
 | `parabola.key` | `[key]`, `[key, [height, width]]`, `[key, [height, width], cursor_row]`, or `[key, [height, width], cursor_row, left]` | `{"closed": boolean}` after handling a key such as `w`, `<Esc>`, or `<CR>` |
 | `parabola.paste` | `[text]` | `{"closed": boolean}` after inserting a literal paste (up to 1,048,576 code points) |
+| `parabola.review` | `[]` | Active comparison target, base and head identifiers, files, reviewed marks and comments |
+| `parabola.review_comment` | `[{base, head, path, text, side?, start?, end?, type?}]` | Add an agent comment and return its ID |
+| `parabola.review_resolve` | `[{base, head, id, resolved}]` | Update a comment's resolved flag and return its ID |
+
+For review requests copy both revision IDs from `parabola.review`. Treat them as opaque strings because local snapshots and commit selections use synthetic IDs. Use the listed path even for a renamed file and choose `old` or `new` (default) with `side`. Review line numbers are **one-based and inclusive**. Omit both line fields for a file comment. A stale comparison or invalid location returns an error.
 
 Rows and document columns are zero-based. View columns and highlight ranges count Unicode code points. If highlight ranges overlap, the first matching range takes precedence. When Visual mode is active, `parabola.view` also returns `selection`: an anchor, a `linewise` flag, and per-visible-row half-open spans (or `null` for an unselected row). For characterwise and linewise selections a span may include a position past the text to indicate a selected line ending. When `blockwise` is `true`, the spans are in display cells instead, and a `null` end means through that row's end of line. Clients pull view state to display changes.
 
@@ -521,7 +664,9 @@ For `zj`, `zk`, `H`, `M`, `L`, and `gW`, also pass `cursor_row`, the cursor's ze
 
 `buffer` is the current buffer number. `buffers` lists the open buffers as `{number, path, dirty}` entries; numbers stay stable until the buffer is closed. Buffer commands work through `parabola.key` just as they do in the TUI.
 
-`parabola.panes` returns `{active, layout, panes, overlay}`. A layout is either a window ID or `[axis, first, second]`, where `horizontal` places the first child above the second and `vertical` places it to the left. `panes` contains `[window, buffer]` pairs. `overlay` is true when a picker or Changes occupies the terminal workspace. `parabola.view` continues to report the focused window.
+`parabola.panes` returns `{active, layout, panes, overlay}`. A layout is either a window ID or `[axis, first, second]`, where `horizontal` places the first child above the second and `vertical` places it to the left. `panes` contains `[window, buffer]` pairs. `overlay` is true when a picker, Review or Changes occupies the terminal workspace. `parabola.view` continues to report the focused window.
+
+When Review is open, `parabola.panes` sets `review` to true. Pass the terminal width to `parabola.view` for responsive layout. The `review` object includes the comparison, layout, file labels, visible rows, cursor, focused side, status and any open menu or draft. Each code row carries `old` and `new` cells where available. A cell includes the original line number, text, syntax highlights and emphasis ranges.
 
 When Changes is open, `changes` includes sidebar `labels`, `selected`, `focus`, `staged`, and the diff `rows`. Diff rows use display coordinates: `top` is the first returned display row and `cursor_row` is relative to it. Editable rows have a zero-based document `line`; deleted and folded rows have none. `changes_top` scrolls the editable projection without changing the document viewport. In the normal editor, `git_marks` holds gutter markers for visible document rows when a comparison is available.
 

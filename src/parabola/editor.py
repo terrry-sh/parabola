@@ -107,6 +107,7 @@ from .project import (
     git_root,
     navigation_root,
 )
+from .review import Review
 from .snippets import TRANSFORM_TIMEOUT, Tabstop, update_tabstops
 from .syntax import PythonStructure, RustStructure, TreeStructure, format_subtree
 from .theme import highlight_scope_at, load_theme
@@ -459,6 +460,7 @@ class Editor:
         self.project_languages = project_languages(self.root, self.languages)
         repository_root = git_root(self.root)
         self.git = Repository(repository_root) if repository_root is not None else None
+        self.review = None
         self.changes = None
         self.picker = None
         self.last_picker = None
@@ -674,12 +676,22 @@ class Editor:
             view.document.release(position)
             self._release_buffer_carets(view.document, carets)
 
+    @property
+    def active_review(self):
+        return self.review if self.review is not None and self.review.active else None
+
+    @property
+    def reviewing(self):
+        return self.active_review is not None
+
     def pane_layout(self):
         return {
             "active": self._pane_id,
             "layout": self._layout,
             "panes": [(number, pane.buffer.number) for number, pane in self._panes.items()],
-            "overlay": self.changes is not None or self.picker is not None,
+            "overlay": self.changes is not None or self.picker is not None or self.reviewing,
+            **({"review": True} if self.reviewing else {}),
+            **({"review_minimal": True} if self.active_review and self.active_review.minimal else {}),
         }
 
     def _pane_boxes(self):
@@ -852,6 +864,8 @@ class Editor:
         self._close_snippet()
         if self.picker is not None:
             self.picker.close()
+        if self.review is not None:
+            self.review.close()
         self._picker_worker.shutdown(wait=False, cancel_futures=True)
         if self.git is not None:
             self.git.close()
@@ -861,6 +875,8 @@ class Editor:
         self._flush_mapping()
         if self.closed:
             return
+        if review := self.active_review:
+            review.poll()
         now = monotonic()
         if now >= self._disk_poll:
             self._disk_poll = now + 0.25
@@ -1086,6 +1102,12 @@ class Editor:
         if self.closed:
             return
         self.status = ""
+        if review := self.active_review:
+            try:
+                review.feed(key)
+            except (OSError, ValueError, RuntimeError) as error:
+                review.message = str(error)
+            return
         popup = self._active_subtree_popup()
         if typed and popup is not None and popup.scroll_key(key):
             return
@@ -1306,6 +1328,19 @@ class Editor:
             else:
                 index = bisect_right(positions, self.cursor) + command.count - 1
             self.cursor = positions[index % len(positions)]
+
+    def _revert_hunk(self):
+        if self.changes and self.changes.focus != "editor":
+            raise ValueError("Enter the editable diff first")
+        diff = self._buffer_diff() if self.git else None
+        if not diff or not diff.editable or self.document.pending:
+            raise ValueError("No editable diff available")
+        if self.document.text + self.document.final_ending != "".join(diff.after):
+            raise ValueError("Buffer differs from the current diff")
+        row = self.document.coordinates(self.cursor)[0]
+        number = diff.hunk_at(row, self.document.line_count)
+        self._apply_buffer_text(self._buffer, diff.reverted(number), include_ending=True)
+        self.status = f"Reverted hunk {number} in buffer · u to undo"
 
     def _jump_hunk(self, command):
         diff = self._buffer_diff() if self.git is not None else None
@@ -1595,6 +1630,34 @@ class Editor:
             command = command.removeprefix(VISUAL_RANGE)
         name, *arguments = command.split(maxsplit=1)
         try:
+            if name in {
+                "review", "reviews", "review-files", "review-focus", "review-checkpoint", "review-since",
+                "review-scope", "review-refresh", "review-commits", "review-commit", "review-history",
+                "review-list", "review-watch", "review-export", "review-preview", "review-note",
+                "review-revert-hunk", "review-undo", "review-stage", "review-summary",
+            }:
+                self._open_review(name, arguments[0] if arguments else "")
+                return
+            if command == "revert-hunk":
+                if self.active_review:
+                    self.active_review.revert_hunk()
+                else:
+                    self._revert_hunk()
+                return
+            if review := self.active_review:
+                if review.execute(command):
+                    return
+                if command in {"q", "quit", "close"}:
+                    review.leave()
+                elif command in {"qa", "qa!", "qall", "qall!"}:
+                    review.leave()
+                    self._quit(force=command.endswith("!"))
+                elif command == "changes":
+                    review.leave()
+                    self._open_changes()
+                else:
+                    review.message = "Press q to leave Review before running editor commands"
+                return
             substitute = parse_substitute(original)
             if substitute is not None:
                 self._substitute(substitute)
@@ -1741,7 +1804,34 @@ class Editor:
             self._stop_playback(str(error))
 
     def _leader_command(self, command):
-        self.execute(command.text)
+        if command.text == "review" and self.review and self.review.ready:
+            self._open_review("resume", "")
+        else:
+            self.execute(command.text)
+
+    def _open_review(self, name, args):
+        if not self.git:
+            self.status = "No Git checkout for this project"
+            return
+        if self.mode == "insert":
+            self._run(Command("finish_insert"))
+        if self.visual_anchor is not None:
+            self._visual_exit(None)
+        if self.picker:
+            self.picker.close()
+            self.picker = None
+        self.changes = None
+        self.input.reset()
+        if not self.review:
+            self.review = Review(self)
+        if name == "resume":
+            self.review.active = True
+            self.review.message = ""
+        else:
+            try:
+                self.review.command(name, args)
+            except (ValueError, OSError) as error:
+                self.review.message = str(error)
 
     def _apply_theme(self, theme):
         self.theme = theme
@@ -1755,6 +1845,19 @@ class Editor:
     def _command_items(self):
         commands = {
             **LEADER_TITLES,
+            "reviews": "Browse saved reviews",
+            "revert-hunk": "Revert the current change in the buffer",
+            "review-files": "Find a file in the current review",
+            "review-focus": "Toggle single-file review",
+            "review-scope": "Choose what to review",
+            "review-checkpoint": "Record the current reviewed branch tip",
+            "review-since": "Review changes since the last checkpoint",
+            "review-commits": "Review a range of commits",
+            "review-commit": "Review a single commit",
+            "review-note": "Comment on the current line in the last review",
+            "review-list": "Browse review comments",
+            "review-preview": "Preview Markdown review",
+            "review-export": "Export Markdown or JSON review",
             "w": "Write the current buffer",
             "write-buffer-close": "Write and close the current buffer",
             "update": "Write the current buffer only if modified",
@@ -1814,7 +1917,8 @@ class Editor:
             "themes": "Browse and preview color themes",
             **{name: f"Go to {name.replace('-', ' ')}" for name in GOTO_REQUESTS},
         }
-        arguments = {"edit": "<path>", "read": "<path>", "change-current-directory": "<path>", "push-directory": "<path>",
+        arguments = {"review-export": "<path>", "review-commit": "<sha>", "review-commits": "<range>",
+                     "edit": "<path>", "read": "<path>", "change-current-directory": "<path>", "push-directory": "<path>",
                      "rename": "<new_name>", "theme": "<theme>",
                      "yank-join": "[separator]", "clipboard-yank-join": "[separator]",
                      "line-ending": "[lf|crlf]", "encoding": "[name]", "indent-style": "[tabs|1–16]",
@@ -2223,7 +2327,7 @@ class Editor:
             document.check_disk(document.path)
         text = self._text_for_save(buffer, buffer.path_key)
         document.save(insert_final_newline=self.config.insert_final_newline, force=force, text=text)
-        self._apply_saved_text(buffer, text)
+        self._apply_buffer_text(buffer, text, saved=True)
         if self.git is not None:
             self.git.refresh()
         buffer.external_notice = ""
@@ -2251,12 +2355,16 @@ class Editor:
             return ruff_save_text(buffer.document, path, self.root, self.config)
         return None
 
-    def _apply_saved_text(self, buffer, text):
+    def _apply_buffer_text(self, buffer, text, *, saved=False, include_ending=False):
         document = buffer.document
         if text is None:
             return
         old = document.text
-        if text == old:
+        ending = document.final_ending
+        if include_ending:
+            ending = "\r\n" if text.endswith("\r\n") else "\n" if text.endswith("\n") else ""
+            text = text.removesuffix(ending)
+        if text == old and ending == document.final_ending:
             return
         start = 0
         for before, after in zip(old, text):
@@ -2270,19 +2378,21 @@ class Editor:
         active = buffer is self._buffer
         if active and self.snippet is not None:
             self._run(Command("finish_insert"))
-        saved = [(view, document.coordinates(view.cursor)) for view in self._saved_views(buffer.number)]
-        cursor = self.cursor if active else saved[0][0].cursor if saved else 0
+        views = [(view, document.coordinates(view.cursor)) for view in self._saved_views(buffer.number)]
+        cursor = self.cursor if active else views[0][0].cursor if views else 0
         row, column = document.coordinates(cursor)
         document.begin(cursor)
         document.replace(start, old_end, text[start:new_end])
+        document.set_final_ending(ending)
         cursor = document.offset(min(row, document.line_count - 1), column)
         if active:
             self.cursor = self._normal_position(cursor)
             cursor = self.cursor
-        for view, (saved_row, saved_column) in saved:
+        for view, (saved_row, saved_column) in views:
             view.cursor = document.offset(min(saved_row, document.line_count - 1), saved_column)
         document.commit(cursor)
-        document.mark_saved()
+        if saved:
+            document.mark_saved()
 
     def _quit(self, *, force=False):
         if not force:
@@ -2442,7 +2552,7 @@ class Editor:
             raise ValueError(f"{path} already exists")
         text = self._text_for_save(self._buffer, key)
         self.document.save(insert_final_newline=self.config.insert_final_newline, path=path, text=text)
-        self._apply_saved_text(self._buffer, text)
+        self._apply_buffer_text(self._buffer, text, saved=True)
         self._buffer.path_key = key
         if self.git is not None:
             self.git.refresh()
@@ -6270,7 +6380,8 @@ class Editor:
             "note": note,
         }
 
-    def view(self, top, height, changes_top=0):
+    def view(self, top, height, changes_top=0, width=None):
+        review = self.active_review
         issues = self.services.current_diagnostics() if self.services else []
         changes = (self._view_changes(height, changes_top, self.document.coordinates(self.cursor)[0], issues)
                    if self.changes is not None else None)
@@ -6297,6 +6408,7 @@ class Editor:
             "leader": self._view_leader(),
             "picker": self.picker.view(height) if self.picker is not None else None,
             "changes": changes,
+            "review": review.view(height, width or review.width) if review else None,
         }
 
     def view_pane(self, number, top, height):
@@ -6359,7 +6471,7 @@ class Editor:
         }
 
     def _gutter_diff(self, buffer):
-        if self.git is not None and self.changes is None and self.picker is None:
+        if self.git is not None and self.changes is None and self.picker is None and not self.reviewing:
             diff = self._buffer_diff(buffer)
             if diff is not None and diff.hunks():
                 return diff

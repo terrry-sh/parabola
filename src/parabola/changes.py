@@ -69,10 +69,10 @@ class Content:
         return cls(note=NON_TEXT)
 
 
-def git(root, *args, input=None):
+def git(root, *args, input=None, environment=None):
     return subprocess.run(
         ["git", "-c", "core.fsmonitor=false", *args], cwd=root,
-        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"},
+        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", **(environment or {})},
         input=input, capture_output=True, check=False, timeout=3,
     )
 
@@ -109,13 +109,13 @@ def snapshot(root, dirty):
     return state
 
 
-def read_blob(root, spec):
-    size = git(root, "cat-file", "-s", spec)
+def read_blob(root, spec, *, environment=None):
+    size = git(root, "cat-file", "-s", spec, environment=environment)
     if size.returncode:
         return Content()
     if int(size.stdout) > MAX_BYTES:
         return Content(note=LARGE_FILE)
-    blob = git(root, "cat-file", "blob", spec)
+    blob = git(root, "cat-file", "blob", spec, environment=environment)
     return Content.from_bytes(blob.stdout) if blob.returncode == 0 else Content(note=NON_REGULAR)
 
 
@@ -180,8 +180,24 @@ def line_diff(before, after):
         yield "equal", 0, prefix, 0, prefix
     matcher = SequenceMatcher(None, before[prefix:old_end], after[prefix:new_end],
                               autojunk=(old_end - prefix) * (new_end - prefix) > 250_000)
-    for tag, a, b, c, d in matcher.get_opcodes():
-        yield tag, a + prefix, b + prefix, c + prefix, d + prefix
+    ops = matcher.get_opcodes()
+    # SequenceMatcher breaks ties at the earliest occurrence of repeated
+    # lines. Prefer aligned replacements when that preserves as many lines,
+    # so reverting one hunk cannot move a duplicate into a distant hunk.
+    if (old_end == new_end and any(a != c for _, a, _, c, _ in ops)
+            and sum(before[i] == after[i] for i in range(prefix, old_end))
+            >= sum(b - a for tag, a, b, _, _ in ops if tag == "equal")):
+        start = prefix
+        while start < old_end:
+            end = start + 1
+            equal = before[start] == after[start]
+            while end < old_end and (before[end] == after[end]) == equal:
+                end += 1
+            yield "equal" if equal else "replace", start, end, start, end
+            start = end
+    else:
+        for tag, a, b, c, d in ops:
+            yield tag, a + prefix, b + prefix, c + prefix, d + prefix
     if old_end < len(before):
         yield "equal", old_end, len(before), new_end, len(after)
 
@@ -214,15 +230,49 @@ class Diff:
             note = "Empty file deleted"
         return cls(file_lines(before.text), file_lines(after.text), after.text is not None, note)
 
-    def hunks(self, line_count=None):
-        starts = []
+    def numbered_ops(self):
+        # A review hunk has stable boundaries regardless of folded context.
+        number = 0
         last = -2 * CONTEXT - 1
-        for tag, _, _, first, end in self.ops:
+        for op in self.ops:
+            tag, _, _, first, end = op
             if tag != "equal":
                 if first - last > 2 * CONTEXT:
-                    starts.append(first if line_count is None else min(first, line_count - 1))
+                    number += 1
                 last = end
+            yield number, op
+
+    def hunks(self, line_count=None):
+        starts = []
+        for number, (_, _, _, first, _) in self.numbered_ops():
+            if number > len(starts):
+                starts.append(first if line_count is None else min(first, line_count - 1))
         return starts
+
+    def hunk_at(self, row, line_count):
+        for number, (tag, _, _, first, end) in self.numbered_ops():
+            if tag != "equal" and min(first, line_count - 1) <= row < max(first + 1, end):
+                return number
+        raise ValueError("Move to a change with [c or ]c first")
+
+    def reverted(self, number, *, preserve_eol=True):
+        """Replace only the changed lines, keeping context and other hunks byte-for-byte."""
+        ending = next(("\r\n" if line.endswith("\r\n") else "\n"
+                       for line in self.after if line.endswith("\n")), None)
+        output = []
+        found = False
+        for current, (tag, a, b, c, d) in self.numbered_ops():
+            if tag != "equal" and current == number:
+                found = True
+                for line in self.before[a:b]:
+                    if preserve_eol and ending and line.endswith("\n"):
+                        line = line_text(line) + ending
+                    output.append(line)
+            else:
+                output.extend(self.after[c:d])
+        if not found:
+            raise ValueError("Move to a change with [c or ]c first")
+        return "".join(output)
 
     def marks(self, start, end, line_count):
         marks = [""] * max(0, end - start)

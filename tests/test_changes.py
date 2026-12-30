@@ -254,3 +254,29 @@ def test_changes_starts_on_active_file_and_uses_the_original_path_for_renames(tm
         assert state["changes"]["labels"] == ["[SW] renamed name.txt ← old name.txt"]
     finally:
         editor.close()
+
+
+def test_revert_hunk_in_editor_is_one_buffer_edit_with_eof_undo(tmp_path):
+    git(tmp_path, "init", "-q")
+    path = tmp_path / "a"
+    path.write_bytes(b"one\r\ntwo\r\n")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "base")
+    path.write_bytes(b"one\r\nthree")
+    editor = Editor(Document.open(path))
+    try:
+        eventually(editor, lambda state: "replace" in state["git_marks"])
+        keys(editor, "]", "c")
+        editor.execute("revert-hunk")
+        assert editor.document.text == "one\r\ntwo"
+        assert editor.document.final_ending == "\r\n"
+        assert path.read_bytes() == b"one\r\nthree"
+        keys(editor, "u")
+        assert editor.document.text == "one\r\nthree"
+        assert editor.document.final_ending == ""
+        assert not editor.document.dirty
+        keys(editor, "<C-r>")
+        assert editor.document.text == "one\r\ntwo"
+        assert editor.document.final_ending == "\r\n"
+    finally:
+        editor.close()
