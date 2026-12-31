@@ -401,9 +401,9 @@ def draw_review(screen, review, height, width, styles):
     tree = review["focus"] == "tree"
     diff_focus = review["focus"] == "diff"
     column = origin + ((pane + 1) if split and review["side"] == "new" else 0)
-    hint = "F files  F4 comments  F5 commits  o scope  ]c hunk  u revert  c comment  r reviewed  ? help  q back"
+    hint = "]c hunk  u revert  U undo revert  c comment  r reviewed  F files  o scope  F4 comments  F5 commits  ? help  q back"
     if tree:
-        hint = "j/k files  Enter open  / find  i/e filter  I/E clear  o/O expand/collapse  F3 diff"
+        hint = "j/k files  Enter open  ]c hunk  / find  i/e filter  I/E clear  o/O expand/collapse  F3 diff"
     elif review["focus"] == "comments":
         hint = "j/k comments  Enter jump  e edit  x resolve  d delete  Y copy  F4 diff"
     elif review["focus"] == "commits":

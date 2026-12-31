@@ -1239,3 +1239,84 @@ def test_unstaged_watch_detects_index_only_change_and_guards_undo(editor, repo):
     assert "Index changed" in editor.review.message
     assert path.read_text() == original
     assert git(repo, "show", ":a.py") == "new staged version"
+
+
+@pytest.mark.parametrize("target", ["working", "unstaged", "staged", "main...feature/topic"])
+def test_undo_immediately_after_confirming_a_revert(editor, repo, target):
+    path = repo / "a.py"
+    if target == "main...feature/topic":
+        git(repo, "switch", "-q", "feature/topic")
+        editor._check_external(editor._buffer)
+    else:
+        path.write_bytes(b"changed without a final newline")
+        if target == "staged":
+            git(repo, "add", "a.py")
+    disk = path.read_bytes()
+    index = git(repo, "rev-parse", ":a.py")
+    head = git(repo, "rev-parse", "HEAD")
+    editor.execute("review " + target)
+    wait(editor)
+    keys(editor, "]", "c", "u", "y")
+    assert editor.review.request and editor.review.request[0] == "revert"
+    if target == "staged":
+        assert git(repo, "rev-parse", ":a.py") != index
+    else:
+        assert path.read_bytes() != disk
+    # The next key can arrive before the worker has finished refreshing the diff.
+    keys(editor, "U")
+    state = wait_revert(editor)
+    assert path.read_bytes() == disk
+    assert git(repo, "rev-parse", ":a.py") == index
+    assert git(repo, "rev-parse", "HEAD") == head
+    assert not editor.review.reverts
+    assert "Hunk restored" in state["status"]
+
+
+def test_jump_to_hunk_from_tree_then_revert_and_restore_last_change(editor, repo):
+    path = repo / "a.py"
+    original = path.read_bytes()
+    edited = original.replace(b"return 1", b"return 42")
+    path.write_bytes(edited)
+    editor.execute("review working")
+    wait(editor)
+    keys(editor, "<F3>", "]", "c", "u")
+    assert editor.review.menu and editor.review.menu.action == "revert"
+    assert path.read_bytes() == edited
+    keys(editor, "y")
+    state = wait_revert(editor)
+    assert not state["rows"] and path.read_bytes() == original
+    keys(editor, "U")
+    wait_revert(editor)
+    assert path.read_bytes() == edited
+    assert editor.review.visible == ["a.py"]
+
+
+def test_repeated_undo_while_refreshing_restores_hunks_in_reverse_order(editor, repo):
+    path = repo / "a.py"
+    original = path.read_bytes()
+    edited = original.replace(b"return 1", b"return 42").replace(b"old", b"other")
+    path.write_bytes(edited)
+    editor.execute("review working")
+    wait(editor)
+    keys(editor, "]", "c", "u", "y")
+    wait_revert(editor)
+    assert path.read_bytes() == original.replace(b"old", b"other")
+    keys(editor, "g", "g", "]", "c", "u", "y")
+    assert path.read_bytes() == original
+    keys(editor, "U", "U")
+    wait_revert(editor)
+    assert path.read_bytes() == edited
+    assert not editor.review.reverts
+
+
+def test_queued_undo_rechecks_for_intervening_edits(editor, repo):
+    path = repo / "a.py"
+    path.write_text("edited\n")
+    editor.execute("review working")
+    wait(editor)
+    keys(editor, "]", "c", "u", "y", "U")
+    path.write_text("external edit\n")
+    state = wait_revert(editor)
+    assert "changed" in state["status"].lower() or "differs" in state["status"].lower()
+    assert path.read_text() == "external edit\n"
+    assert len(editor.review.reverts) == 1

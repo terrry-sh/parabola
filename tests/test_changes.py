@@ -280,3 +280,30 @@ def test_revert_hunk_in_editor_is_one_buffer_edit_with_eof_undo(tmp_path):
         assert editor.document.final_ending == "\r\n"
     finally:
         editor.close()
+
+
+def test_changes_revert_last_hunk_and_undo_via_keyboard(tmp_path):
+    git(tmp_path, "init", "-q")
+    path = tmp_path / "example"
+    original = b"first\nsecond\nthird\n"
+    edited = b"first\nsecond\n"
+    path.write_bytes(original)
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "base")
+    path.write_bytes(edited)
+    editor = Editor(root=tmp_path)
+    try:
+        keys(editor, " ", "g")
+        eventually(editor, lambda state: bool(state["changes"]["rows"]))
+        keys(editor, "<CR>")
+        eventually(editor, lambda state: state["changes"]["focus"] == "editor")
+        keys(editor, ":", *"revert-hunk", "<CR>")
+        assert editor.document.text == "first\nsecond\nthird"
+        assert editor.document.dirty
+        keys(editor, "u")
+        assert editor.document.text == "first\nsecond"
+        assert not editor.document.dirty
+        assert path.read_bytes() == edited
+        assert git(tmp_path, "show", ":example") == original
+    finally:
+        editor.close()

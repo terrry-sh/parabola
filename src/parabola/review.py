@@ -167,6 +167,7 @@ class Review:
         self.by_file = defaultdict(list)
         self.parents = []
         self.reverts = deque(maxlen=30)
+        self.pending_undos: list[HunkEdit] = []
         self.unresolved = False
         self.watch = False
         self.watching = None
@@ -233,6 +234,7 @@ class Review:
     def submit(self, kind, func, *args):
         if self.request:
             self.request[1].cancel()
+        self.pending_undos.clear()
         self.request = kind, self.worker.submit(func, self.root, *args)
         self.message = ""
         self.menu = self.scan = self.selection = None
@@ -371,6 +373,7 @@ class Review:
         if self.request and self.request[1].done():
             kind, future = self.request
             self.request = None
+            undos, self.pending_undos = self.pending_undos, []
             try:
                 result = future.result()
                 if kind == "branches":
@@ -404,6 +407,8 @@ class Review:
                     if kind in ("revert", "undo") and not self.message:
                         action = "Hunk unstaged" if self.comparison.target == "staged" else "Hunk reverted"
                         self.message = f"{action} · U to undo" if kind == "revert" else "Hunk restored"
+                        if undos and self.apply_revert(undos[0], undo=True):
+                            self.pending_undos = undos[1:]
                     if kind == "since":
                         if self.store.checkpoint == self.comparison.head:
                             self.message = "No new commits since checkpoint"
@@ -768,6 +773,7 @@ class Review:
                     count -= 1
                     if not count:
                         self.jump(path, i)
+                        self.focus = "diff"
                         self.screen_row = min(3, self.height // 3)
                         self.scan = None
                         return
@@ -1007,9 +1013,22 @@ class Review:
         )
 
     def undo_revert(self):
+        # A branch revert switches to a local comparison. Bind rapid U
+        # presses to the actual inverses before the refresh changes the view.
+        scope = self.comparison
+        if self.request:
+            if self.request[0] == "revert":
+                scope = self.reverts[-1]
+            elif self.request[0] != "undo":
+                return
         for edit in reversed(self.reverts):
-            if edit.target == self.comparison.target and edit.branch == self.comparison.branch:
+            if (edit.target, edit.branch) != (scope.target, scope.branch):
+                continue
+            if not self.request:
                 self.apply_revert(edit, undo=True)
+                return
+            if edit not in self.pending_undos:
+                self.pending_undos.append(edit)
                 return
         self.message = "No hunk revert to undo in this review"
 
@@ -1026,6 +1045,7 @@ class Review:
         else:
             self.reverts.append(inverse)
         self.open(edit.target, kind="undo" if undo else "revert")
+        return True
 
     def checkpoint(self):
         if self.comparison.local or self.comparison.pinned:
@@ -1587,6 +1607,8 @@ class Review:
             else:
                 self.leave()
         elif self.request:
+            if key == "U":
+                self.undo_revert()
             return
         elif key == ":":
             self.prompt, self.query = ":", ""
